@@ -3,6 +3,15 @@ results1/
 plots1/
 data/
 GDCdata*/
+cptac_r/
+tf/
+benchmark/
+nichenet/
+oncopredict_data/
+GSE173682_raw/
+ucec_cptac_2020/
+LM22.txt
+CIBERSORT.R
 *.rds
 .Rhistory
 .RData
