@@ -1,8 +1,18 @@
-# tmb_hrd_figures_WL.R
+# ==============================================================================
+# tmb_hrd_figures.R
+# Purpose: Molecular subtype, TMB and HRD by risk group (TCGA-UCEC).
+#   A. Subtype composition by risk group
+#   B. TMB by risk group within subtype
+#   C. HRD score by risk group within subtype
+#   D. Unadjusted vs subtype-adjusted significance (-log10 p) for TMB and HRD
 #
-# Molecular subtype, TMB and HRD figure panels.
-# Input: results1/risk_subtype_tmb_hrd.rds  |  Output: plots1/tmb_hrd_figures_clean/
+# Input:   results1/risk_subtype_tmb_hrd.rds
+# Output:  plots1/tmb_hrd_figures_clean/ (300 dpi)
+#            A3_panelA_subtype.png, A3_panelB_TMB.png, A3_panelC_HRD.png,
+#            A3_panelD_significance.png
+# ==============================================================================
 
+# --- Setup --------------------------------------------------------------------
 if (!requireNamespace("patchwork", quietly = TRUE)) install.packages("patchwork")
 if (!requireNamespace("scales", quietly = TRUE)) install.packages("scales")
 
@@ -25,7 +35,7 @@ subtype_labels <- c(
 subtype_order <- c("UCEC.POLE", "UCEC.MSI", "UCEC.CN_LOW", "UCEC.CN_HIGH", "UCEC.NA")
 risk_full$Subtype_Selected <- factor(risk_full$Subtype_Selected, levels = subtype_order)
 
-# PANEL A: SUBTYPE COMPOSITION BY RISK GROUP
+# --- Panel A: subtype composition by risk group -------------------------------
 subtype_data <- risk_full %>%
   filter(!is.na(Subtype_Selected)) %>%
   count(risk_group, Subtype_Selected) %>%
@@ -42,7 +52,7 @@ panel_A <- ggplot(subtype_data, aes(x = risk_group, y = pct, fill = Subtype_Sele
 
 panel_A
 
-# PANEL B: TMB BY RISK GROUP, FACETED BY SUBTYPE
+# --- Panel B: TMB by risk group, faceted by subtype ---------------------------
 panel_B <- risk_full %>%
   filter(!is.na(TMB), !is.na(Subtype_Selected)) %>%
   ggplot(aes(x = risk_group, y = TMB, fill = risk_group)) +
@@ -59,7 +69,7 @@ panel_B <- risk_full %>%
 
 panel_B
 
-# PANEL C: HRD BY RISK GROUP, FACETED BY SUBTYPE
+# --- Panel C: HRD score by risk group, faceted by subtype ---------------------
 panel_C <- risk_full %>%
   filter(!is.na(HRD_score), !is.na(Subtype_Selected)) %>%
   ggplot(aes(x = risk_group, y = HRD_score, fill = risk_group)) +
@@ -75,8 +85,10 @@ panel_C <- risk_full %>%
 
 panel_C
 
-# PANEL D: UNADJUSTED VS. SUBTYPE-ADJUSTED SIGNIFICANCE SUMMARY
-# (TMB before HRD, matching Results narrative order)
+# --- Panel D: unadjusted vs subtype-adjusted significance ---------------------
+# p-values are typed in from the TMB/HRD analysis output, in this order:
+#   TMB unadjusted (Wilcoxon), TMB subtype-adjusted (risk_groupHigh coefficient),
+#   HRD unadjusted (Wilcoxon), HRD subtype-adjusted (risk_groupHigh coefficient)
 p_vals <- c(0.0070, 0.972, 3.83e-16, 0.105)
 
 summary_stats <- data.frame(
@@ -87,6 +99,7 @@ summary_stats <- data.frame(
 summary_stats$model <- factor(summary_stats$model, levels = c("Unadjusted", "Subtype-adjusted"))
 summary_stats$p_label <- sprintf("p = %.3g", p_vals)
 
+# The p-value labels are needed because the TMB subtype-adjusted bar is too short to see
 panel_D <- ggplot(summary_stats, aes(x = marker, y = neg_log10_p, fill = model)) +
   geom_col(position = position_dodge(0.7), width = 0.6) +
   geom_text(aes(label = p_label), position = position_dodge(0.7),
@@ -103,9 +116,10 @@ panel_D <- ggplot(summary_stats, aes(x = marker, y = neg_log10_p, fill = model))
 
 panel_D
 
-# SAVE INDIVIDUAL PANELS (for slide decks / standalone use)
+# --- Save individual panels ---------------------------------------------------
 ggsave("plots1/tmb_hrd_figures_clean/A3_panelA_subtype.png",      panel_A, width = 6,  height = 5,   dpi = 300, units = "in")
 ggsave("plots1/tmb_hrd_figures_clean/A3_panelB_TMB.png",           panel_B, width = 10, height = 3.5, dpi = 300, units = "in")
 ggsave("plots1/tmb_hrd_figures_clean/A3_panelC_HRD.png",           panel_C, width = 10, height = 3.5, dpi = 300, units = "in")
 ggsave("plots1/tmb_hrd_figures_clean/A3_panelD_significance.png",  panel_D, width = 7,  height = 7,   dpi = 300, units = "in")
 cat("[SAVED] 4 individual A3 panels to plots1/tmb_hrd_figures_clean/\n")
+

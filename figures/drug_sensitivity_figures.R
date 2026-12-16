@@ -1,8 +1,16 @@
-# drug_sensitivity_figures_WL.R
+# ==============================================================================
+# drug_sensitivity_figures.R
+# Purpose: Predicted drug sensitivity by risk group (13 drug screens, 5 classes).
+#   A. Forest plot: percent change in median predicted IC50, high vs low risk
+#   B. Boxplots of predicted IC50, one representative drug per class
 #
-# Drug sensitivity figure: percent change in predicted IC50 for 13 drugs and representative distributions.
-# Input: results1/survival_with_drug_sensitivity.rds, results1/drug_sensitivity_results.csv  |  Output: plots1/drug_figures_clean/
+# Input:   results1/survival_with_drug_sensitivity.rds
+#          results1/drug_sensitivity_results.csv
+# Output:  plots1/drug_figures_clean/ (300 dpi)
+#            drug_panelA_forest.png, drug_panelB_boxplots.png
+# ==============================================================================
 
+# --- Setup --------------------------------------------------------------------
 library(ggplot2)
 library(dplyr)
 library(patchwork)
@@ -19,7 +27,7 @@ cat("[CHECK] All 13 drugs show adj_estimate > 0 (High-risk = more resistant): TR
 
 palette_risk <- c("Low" = "#6BBFB0", "High" = "salmon")
 
-# PANEL A: FOREST PLOT, ALL 13 DRUGS, PERCENT CHANGE (SCALE-INVARIANT)
+# --- Panel A: forest plot, all 13 drugs, percent change -----------------------
 drug_class <- c(
   Paclitaxel_1080 = "Taxane", Docetaxel_1007 = "Taxane", Docetaxel_1819 = "Taxane",
   Cisplatin_1005 = "Platinum", Oxaliplatin_1089 = "Platinum", Oxaliplatin_1806 = "Platinum",
@@ -57,7 +65,7 @@ panel_A <- ggplot(drug_results, aes(x = pct_change, y = label, color = class)) +
 
 panel_A
 
-# PANEL B: RAW DISTRIBUTIONS, ONE REPRESENTATIVE DRUG PER CLASS (5 CLASSES)
+# --- Panel B: raw distributions, one representative drug per class ------------
 representative_drugs <- c("Paclitaxel_1080", "Cisplatin_1005", "Epirubicin_1511",
                           "Olaparib_1017", "Tamoxifen_1199")
 rep_labels <- c(Paclitaxel_1080 = "Paclitaxel\n(Taxane)", Cisplatin_1005 = "Cisplatin\n(Platinum)",
@@ -81,7 +89,7 @@ panel_B <- ggplot(rep_data, aes(x = risk_group, y = IC50, fill = risk_group)) +
 
 panel_B
 
-# SAVE INDIVIDUAL PANELS (for slide decks / standalone use)
+# --- Save individual panels ---------------------------------------------------
 ggsave("plots1/drug_figures_clean/drug_panelA_forest.png",   panel_A, width = 10, height = 6, dpi = 300, units = "in")
 ggsave("plots1/drug_figures_clean/drug_panelB_boxplots.png", panel_B, width = 10, height = 4, dpi = 300, units = "in")
 cat("[SAVED] 2 individual drug panels to plots1/drug_figures_clean/\n")

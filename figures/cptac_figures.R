@@ -1,84 +1,101 @@
-# cptac_figures_WL.R
+# ==============================================================================
+# cptac_figures.R
+# Purpose: CPTAC-UCEC figures.
+#   Figure 12A: immune checkpoint genes, TCGA vs CPTAC subtype-adjusted effects
+#   Figure 12B: CPTAC tumour-microenvironment scores by risk group
 #
-# CPTAC-UCEC replication figure: checkpoint gene effects (TCGA vs CPTAC) and TME scores by risk group.
-# Input: results1/checkpoint_gene_results.csv, cptac_validation/  |  Output: plots1/cptac_figures/
+# Input:   results1/checkpoint_gene_results.csv
+#          cptac_r/checkpoints/cptac_checkpoint_102.csv
+#          cptac_r/tme/cptac_tme_results.csv, cptac_r/tme/cptac_tme_scores.csv
+# Output:  plots1/cptac_figures/Figure12A_checkpoints.png
+#          plots1/cptac_figures/Figure12B_TME.png   (300 dpi)
+# ==============================================================================
 
-library(ggplot2)
-library(dplyr)
-library(patchwork)
-library(tidyr)
+# --- Setup --------------------------------------------------------------------
+setwd("E:/TCGA_UCEC_Project")
+for (p in c("ggplot2", "scales"))
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+suppressPackageStartupMessages(library(ggplot2))
 
-dir.create("plots1/cptac_figures", showWarnings = FALSE, recursive = TRUE)
+dir.create("plots1/cptac_figures", recursive = TRUE, showWarnings = FALSE)
+cols_rg <- c(Low = "#6BBFB0", High = "salmon")
 
-palette_risk <- c("Low" = "#6BBFB0", "High" = "salmon")
+png300 <- function(file, w, h, p) {
+  png(file.path("plots1/cptac_figures", file), width = w, height = h, units = "in", res = 300)
+  print(p); dev.off()
+}
 
-# PANEL A: TCGA VS. CPTAC CHECKPOINT GENE EFFECT SIZES, SIDE BY SIDE
-tcga_checkpoint <- read.csv("results1/checkpoint_gene_results.csv") %>%
-  rename(gene = variable) %>%
-  mutate(cohort = "TCGA-UCEC (n=541)")
+# --- Figure 12A: checkpoint genes, TCGA vs CPTAC ------------------------------
+tcga <- read.csv("results1/checkpoint_gene_results.csv")
+res  <- read.csv("cptac_r/checkpoints/cptac_checkpoint_102.csv")
+stopifnot(nrow(res) == 10, all(res$gene %in% tcga$variable),
+          all(c("adj_estimate", "adj_p_fdr") %in% names(tcga)))
 
-cptac_checkpoint <- read.csv("cptac_validation/cptac_checkpoint_validation_results.csv") %>%
-  rename(gene = variable) %>%
-  mutate(cohort = "CPTAC-UCEC (n=95)")
+tc <- tcga[match(res$gene, tcga$variable), ]
+labs_gene <- c(PDCD1 = "PDCD1 (PD-1)", CTLA4 = "CTLA4", LAG3 = "LAG3", TIGIT = "TIGIT",
+               HAVCR2 = "HAVCR2 (TIM-3)", CD274 = "CD274 (PD-L1)", PDCD1LG2 = "PDCD1LG2 (PD-L2)",
+               CD27 = "CD27", ICOS = "ICOS", IDO1 = "IDO1")
+ord <- res$gene[order(tc$adj_estimate, decreasing = TRUE)]
 
-stopifnot(nrow(tcga_checkpoint) == 10, nrow(cptac_checkpoint) == 10)
+df <- rbind(data.frame(gene = res$gene, cohort = "TCGA-UCEC", est = tc$adj_estimate,
+                       lo = NA, hi = NA, fdr = tc$adj_p_fdr),
+            data.frame(gene = res$gene, cohort = "CPTAC-UCEC (n = 94)", est = res$adj_estimate,
+                       lo = res$adj_CI_low, hi = res$adj_CI_high, fdr = res$adj_fdr))
+df$gene   <- factor(df$gene, levels = ord, labels = labs_gene[ord])
+df$cohort <- factor(df$cohort, levels = c("TCGA-UCEC", "CPTAC-UCEC (n = 94)"))
+df$sig    <- factor(ifelse(df$fdr < 0.05, "FDR < 0.05", "FDR >= 0.05"),
+                    levels = c("FDR < 0.05", "FDR >= 0.05"))
 
-combined_checkpoint <- bind_rows(tcga_checkpoint, cptac_checkpoint) %>%
-  mutate(
-    sig = ifelse(adj_p_fdr < 0.05, "FDR < 0.05", "n.s."),
-    cohort = factor(cohort, levels = c("TCGA-UCEC (n=541)", "CPTAC-UCEC (n=95)"))
-  )
+pA <- ggplot(df, aes(est, gene, colour = cohort)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_segment(data = df[!is.na(df$lo), ], aes(x = lo, xend = hi, y = gene, yend = gene),
+               linewidth = 0.6) +
+  geom_point(aes(shape = sig), size = 3, stroke = 1) +
+  facet_wrap(~ cohort, scales = "free_x") +
+  scale_colour_manual(values = c("TCGA-UCEC" = "#2166AC", "CPTAC-UCEC (n = 94)" = "#B2182B"),
+                      guide = "none") +
+  scale_shape_manual(values = c("FDR < 0.05" = 16, "FDR >= 0.05" = 1), name = NULL, drop = FALSE) +
+  scale_x_continuous(breaks = scales::breaks_pretty(n = 4)) +
+  labs(x = "Subtype-adjusted difference (High vs Low risk)", y = NULL) +
+  theme_bw(base_size = 11) +
+  theme(legend.position = "top", panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+png300("Figure12A_checkpoints.png", 8, 5, pA)
+cat("[SAVED] Figure12A_checkpoints.png | CPTAC genes with adjusted FDR < 0.05:",
+    sum(res$adj_fdr < 0.05), "/ 10\n")
 
-# Order genes by TCGA effect size for consistent, readable ordering
-gene_order <- tcga_checkpoint %>% arrange(adj_estimate) %>% pull(gene)
-combined_checkpoint$gene <- factor(combined_checkpoint$gene, levels = gene_order)
+# --- Figure 12B: tumour microenvironment scores by risk group (CPTAC) ---------
+tme <- read.csv("cptac_r/tme/cptac_tme_results.csv")
+d   <- read.csv("cptac_r/tme/cptac_tme_scores.csv")
+d$risk_group <- factor(d$risk_group, levels = c("Low", "High"))
 
-common_names <- c(
-  PDCD1 = "PDCD1 (PD-1)", CTLA4 = "CTLA4", LAG3 = "LAG3", TIGIT = "TIGIT",
-  HAVCR2 = "HAVCR2 (TIM-3)", CD274 = "CD274 (PD-L1)", PDCD1LG2 = "PDCD1LG2 (PD-L2)",
-  CD27 = "CD27", ICOS = "ICOS", IDO1 = "IDO1"
-)
-combined_checkpoint$gene_label <- common_names[as.character(combined_checkpoint$gene)]
-combined_checkpoint$gene_label <- factor(combined_checkpoint$gene_label, levels = common_names[gene_order])
+vars2  <- c("ESTIMATE_Stromal", "ESTIMATE_Immune", "EPIC_CAFs", "CIBERSORT_M2")
+titles <- c("ESTIMATE Stromal Score", "ESTIMATE Immune Score", "EPIC CAF fraction",
+            "CIBERSORT M2 (absolute)")
+stopifnot(all(vars2 %in% tme$score), all(vars2 %in% names(d)), nrow(d) == 102)
 
-panel_A <- ggplot(combined_checkpoint, aes(x = adj_estimate, y = gene_label, color = cohort, shape = sig)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50") +
-  geom_point(size = 3, position = position_dodge(width = 0.5)) +
-  scale_color_manual(values = c("TCGA-UCEC (n=541)" = "#2166AC", "CPTAC-UCEC (n=95)" = "#B2182B"), name = "Cohort") +
-  scale_shape_manual(values = c("FDR < 0.05" = 16, "n.s." = 1), name = NULL) +
-  labs(x = "Subtype-Adjusted Effect Size (High- vs. Low-Risk)", y = NULL,
-       title = "Immune Checkpoint Gene Replication: TCGA vs. CPTAC-UCEC")+
-  theme_minimal(base_size = 11) +
-  theme(plot.title = element_text(face = "bold", size = 11), legend.position = "top")
+lab <- sapply(seq_along(vars2), function(i) {
+  x <- tme[tme$score == vars2[i], ]
+  sprintf("%s\nUnadjusted FDR = %.3f (n = %d)\nAdjusted FDR = %.3f (n = %d)",
+          titles[i], x$unadj_fdr, x$n_unadj, x$adj_fdr, x$n_adj)
+})
+long <- do.call(rbind, lapply(seq_along(vars2), function(i)
+  data.frame(risk_group = d$risk_group, value = d[[vars2[i]]], panel = lab[i])))
+long <- long[!is.na(long$value), ]
+long$panel <- factor(long$panel, levels = lab)
 
-panel_A
+set.seed(123)
+pB <- ggplot(long, aes(risk_group, value, fill = risk_group)) +
+  geom_boxplot(width = 0.6, alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, size = 0.8, alpha = 0.6) +
+  facet_wrap(~ panel, scales = "free_y", nrow = 2) +
+  scale_fill_manual(values = cols_rg, guide = "none") +
+  labs(x = "Risk group", y = "Score or estimated fraction") +
+  theme_bw(base_size = 11) +
+  theme(panel.grid.minor = element_blank(), strip.text = element_text(size = 9))
+png300("Figure12B_TME.png", 7, 7, pB)
+cat("[SAVED] Figure12B_TME.png | TME scores with adjusted FDR < 0.05:",
+    sum(tme$adj_fdr < 0.05), "/ 4\n")
 
-# PANEL B: CPTAC TME SCORES BY RISK GROUP
-cptac_merged <- readRDS("cptac_validation/cptac_final_validation_data.rds")
-stopifnot(all(c("EPIC_CAFS", "CIBERSORT_MACROPHAGES _M2", "ESTIMATE_STROMALSCORE",
-                "ESTIMATE_IMMUNESCORE", "risk_group") %in% colnames(cptac_merged)))
+cat("\nFIGURE SCRIPT DONE\n")
 
-tme_long <- cptac_merged %>%
-  dplyr::select(risk_group, EPIC_CAFS, `CIBERSORT_MACROPHAGES _M2`,
-                ESTIMATE_STROMALSCORE, ESTIMATE_IMMUNESCORE) %>%
-  rename(`CAF (EPIC)` = EPIC_CAFS,
-         `M2 Macrophages (CIBERSORT)` = `CIBERSORT_MACROPHAGES _M2`,
-         `Stromal Score (ESTIMATE)` = ESTIMATE_STROMALSCORE,
-         `Immune Score (ESTIMATE)` = ESTIMATE_IMMUNESCORE) %>%
-  pivot_longer(cols = -risk_group, names_to = "score_type", values_to = "value")
-
-panel_B <- ggplot(tme_long, aes(x = risk_group, y = value, fill = risk_group)) +
-  geom_boxplot(width = 0.6, alpha = 0.85, outlier.size = 0.5) +
-  facet_wrap(~ score_type, scales = "free_y", nrow = 1) +
-  scale_fill_manual(values = palette_risk, guide = "none") +
-  labs(x = NULL, y = "Score",
-       title = "Independently-Derived TME Scores by Risk Group (CPTAC-UCEC)") +
-  theme_minimal(base_size = 11) +
-  theme(plot.title = element_text(face = "bold", size = 11), strip.text = element_text(size = 8.5))
-
-panel_B
-
-# SAVE INDIVIDUAL PANELS (for slide decks / standalone use)
-ggsave("plots1/cptac_figures/cptac_panelA_checkpoints.png", panel_A, width = 10, height = 5.5, dpi = 300, units = "in")
-ggsave("plots1/cptac_figures/cptac_panelB_TME.png",         panel_B, width = 10, height = 3.5, dpi = 300, units = "in")
-cat("[SAVED] 2 individual CPTAC panels to plots1/cptac_figures/\n")

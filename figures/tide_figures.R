@@ -1,8 +1,21 @@
-# tide_figures_WL.R
+# ==============================================================================
+# tide_figures.R
+# Purpose: TIDE and IPS figure panels by risk group (TCGA-UCEC).
+#   Individual panels only; combining them into composite figures is done in
+#   the paper-figure script.
+#   Panels: TIDE score, dysfunction vs exclusion, exclusion-driving cell types,
+#   primary mechanism, checkpoint-gene forest plot, responder rate, IPS.
+#   TIDE and IPS panels carry a subtype-adjusted p-value computed here.
 #
-# TIDE, dysfunction/exclusion, cell-type, mechanism, checkpoint, responder-rate and IPS panels.
-# Input: results1/survival_with_checkpoints.rds, results1/checkpoint_gene_results.csv, results1/survival_with_tide_ips.rds  |  Output: plots1/tide_figures_clean/
+# Input:   results1/survival_with_checkpoints.rds
+#          results1/checkpoint_gene_results.csv
+#          results1/survival_with_tide_ips.rds
+# Output:  plots1/tide_figures_clean/ (300 dpi)
+#            TIDE.png, DysfunctionExclusion.png, CellTypes.png, Mechanism.png,
+#            Checkpoints.png, Responder_Rate_Barplot.png, IPS_Boxplot.png
+# ==============================================================================
 
+# --- Setup --------------------------------------------------------------------
 library(ggplot2)
 library(dplyr)
 library(tidyr)
@@ -10,13 +23,13 @@ library(tidyr)
 survival_cp <- readRDS("results1/survival_with_checkpoints.rds")
 checkpoint_results <- read.csv("results1/checkpoint_gene_results.csv") %>% rename(gene = variable)
 
-col_low  <- "#6BBFB0"   # blue  -- Low risk
-col_high <- "salmon"   # red   -- High risk
+col_low  <- "#6BBFB0"   # Low risk (seafoam)
+col_high <- "salmon"    # High risk
 palette_risk <- c("Low" = col_low, "High" = col_high)
 
 dir.create("plots1/tide_figures_clean", showWarnings = FALSE, recursive = TRUE)
 
-# TIDE Score
+# --- 1. TIDE score ------------------------------------------------------------
 cat("[CHECK] Subtype_Selected present in survival_cp:", "Subtype_Selected" %in% colnames(survival_cp), "\n")
 tide_adj_coef <- summary(lm(TIDE ~ risk_group + Subtype_Selected, data = survival_cp))$coefficients["risk_groupHigh", ]
 cat("[CHECK] Subtype-adjusted TIDE p-value (used in panel annotation):", tide_adj_coef["Pr(>|t|)"], "\n")
@@ -34,7 +47,7 @@ panel_TIDE <- ggplot(survival_cp, aes(x = risk_group, y = TIDE, fill = risk_grou
 panel_TIDE
 ggsave("plots1/tide_figures_clean/TIDE.png", panel_TIDE, width = 5.5, height = 4.5, dpi = 300, bg = "white")
 
-# Dysfunction vs. Exclusion
+# --- 2. Dysfunction vs exclusion ----------------------------------------------
 db_long <- survival_cp %>%
   dplyr::select(risk_group, Dysfunction, Exclusion) %>%
   pivot_longer(cols = c(Dysfunction, Exclusion), names_to = "component", values_to = "score")
@@ -50,7 +63,7 @@ panel_DysExc
 
 ggsave("plots1/tide_figures_clean/DysfunctionExclusion.png", panel_DysExc, width = 5.5, height = 4.5, dpi = 300, bg = "white")
 
-# Exclusion-Driving Cell Types
+# --- 3. Exclusion-driving cell types ------------------------------------------
 cell_long <- survival_cp %>%
   dplyr::select(risk_group, CAF, TAM.M2, MDSC) %>%
   pivot_longer(cols = c(CAF, TAM.M2, MDSC), names_to = "cell_type", values_to = "score") %>%
@@ -69,7 +82,7 @@ panel_CellTypes
 
 ggsave("plots1/tide_figures_clean/CellTypes.png", panel_CellTypes, width = 5.5, height = 4.5, dpi = 300, bg = "white")
 
-# Primary Mechanism
+# --- 4. Primary mechanism -----------------------------------------------------
 mech_data <- survival_cp %>%
   filter(!is.na(CTL.flag)) %>%
   mutate(Mechanism = ifelse(CTL.flag, "Dysfunction-primary", "Exclusion-primary")) %>%
@@ -89,7 +102,7 @@ panel_Mechanism
 
 ggsave("plots1/tide_figures_clean/Mechanism.png", panel_Mechanism, width = 5.5, height = 4.5, dpi = 300, bg = "white")
 
-# Checkpoint Gene Forest Plot
+# --- 5. Checkpoint-gene forest plot -------------------------------------------
 common_names <- c(
   PDCD1 = "PDCD1 (PD-1)", CTLA4 = "CTLA4", LAG3 = "LAG3", TIGIT = "TIGIT",
   HAVCR2 = "HAVCR2 (TIM-3)", CD274 = "CD274 (PD-L1)", PDCD1LG2 = "PDCD1LG2 (PD-L2)",
@@ -102,7 +115,7 @@ checkpoint_results <- checkpoint_results %>%
 checkpoint_results$gene_label <- common_names[as.character(checkpoint_results$gene)]
 checkpoint_results$gene_label <- reorder(checkpoint_results$gene_label, checkpoint_results$adj_estimate)
 
-# NOTE: significance-tier colors here (FDR<0.001 / FDR<0.05 / n.s.) are a
+# Colours encode significance tier here, not risk group
 panel_Checkpoints <- ggplot(checkpoint_results, aes(x = adj_estimate, y = gene_label, color = sig_label)) +
   geom_vline(xintercept = 0, linetype = "dashed", color = "gray50") +
   geom_point(size = 2.5) +
@@ -117,21 +130,18 @@ panel_Checkpoints
 
 ggsave("plots1/tide_figures_clean/Checkpoints.png", panel_Checkpoints, width = 9, height = 5, dpi = 300, bg = "white")
 
-cat("[SAVED] 5 clean individual panels to plots1/A2_figures_clean/\n")
+cat("[SAVED] 5 individual panels to plots1/tide_figures_clean/\n")
 
-library(ggplot2)
-library(dplyr)
-
+# --- 6. Responder rate and IPS ------------------------------------------------
 survival_full <- readRDS("results1/survival_with_tide_ips.rds")
 
-# Check what values these columns actually contain
 str(survival_full$Responder)
 table(survival_full$Responder, useNA = "always")
 
 str(survival_full$risk_group)
 table(survival_full$risk_group, useNA = "always")
 
-# PLOT 1: Immunotherapy responder rate by risk group (bar chart)
+# Responder rate by risk group
 responder_summary <- survival_full %>%
   group_by(risk_group, Responder) %>%
   summarise(n = n(), .groups = "drop") %>%
@@ -155,7 +165,7 @@ p_responder
 
 ggsave("plots1/tide_figures_clean/Responder_Rate_Barplot.png", p_responder, width = 5, height = 5, dpi = 300, bg = "white")
 
-# PLOT 2: IPS boxplot by risk group
+# IPS by risk group, with subtype-adjusted p-value
 cat("[CHECK] Subtype_Selected present in survival_full:", "Subtype_Selected" %in% colnames(survival_full), "\n")
 ips_adj_coef <- summary(lm(IPS ~ risk_group + Subtype_Selected, data = survival_full))$coefficients["risk_groupHigh", ]
 cat("[CHECK] Subtype-adjusted IPS p-value (used in panel annotation):", ips_adj_coef["Pr(>|t|)"], "\n")
@@ -177,3 +187,4 @@ p_ips <- ggplot(survival_full, aes(x = risk_group, y = IPS, fill = risk_group)) 
 p_ips
 
 ggsave("plots1/tide_figures_clean/IPS_Boxplot.png", p_ips, width = 5, height = 5, dpi = 300, bg = "white")
+

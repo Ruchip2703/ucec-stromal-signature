@@ -1,45 +1,54 @@
-# paper_fig_WL.R
+# ==============================================================================
+# paper_fig.R
+# Purpose: Build every multi-panel manuscript figure (300 DPI PNG + LZW TIFF)
+#   from the finished panel images. Output file names match the manuscript
+#   figure numbers. Figure 1 (workflow) is drawn separately and is not made here.
 #
-# Assembles the multi-panel manuscript figures (PNG and 300 dpi LZW TIFF) from the individual panels.
-# Run after all figure scripts  |  Output: plots1/paper_fig/
+# Input:   panel images in plots1/ (written by the analysis and figure scripts)
+# Output:  plots1/paper_fig/Figure2 ... Figure14 (.png and .tiff)
+# ==============================================================================
 
-getwd()
+# --- Setup --------------------------------------------------------------------
+for (p in c("magick", "pdftools")) {
+  if (!requireNamespace(p, quietly = TRUE)) {
+    install.packages(p)
+  }
+}
 library(magick)
-if (!requireNamespace("pdftools", quietly = TRUE)) install.packages("pdftools")
 library(pdftools)
 
-# REUSABLE FUNCTIONS (define once, reuse for every figure)
-prep_panel_unlabeled <- function(path, top_pad = 120, border_size = "20x20", pdf_density = 300) {
-  if (grepl("\\.pdf$", path, ignore.case = TRUE)) {
-    img <- image_read_pdf(path, density = pdf_density)
-  } else {
-    img <- image_read(path)
+getwd()   # should be E:/TCGA_UCEC_Project
+
+OUT_DIR <- "plots1/paper_fig"
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+# --- Functions ----------------------------------------------------------------
+
+# Stops early, with a clear message, if any input image is missing
+check_inputs <- function(paths) {
+  paths <- unlist(paths)
+  missing <- paths[!file.exists(paths)]
+  if (length(missing) > 0) {
+    stop("Missing input file(s):\n  ", paste(missing, collapse = "\n  "), call. = FALSE)
   }
-  img <- tryCatch(image_trim(img), error = function(e) img)
-  img <- image_border(img, "white", border_size)
-  
-  info <- image_info(img)
-  w <- info$width; h <- info$height
-  
-  # Reserve blank space on top for the label -- but don't write it yet
-  canvas <- image_blank(width = w, height = h + top_pad, color = "white")
-  image_composite(canvas, img, offset = paste0("+0+", top_pad))
+  invisible(TRUE)
 }
 
-# Add a height_weights parameter to give some rows extra room
+# Panels fill their row completely; labels are added last at a fixed size.
 combine_figure <- function(row_paths, row_labels, output_basename,
-                           output_dir = "plots1/paper_fig",
+                           output_dir = OUT_DIR,
                            target_height = 1320,
                            label_size = 85,
                            top_pad = 120,
                            quantize_png = TRUE,
                            outer_border = "40x40",
                            row_gap = 0,
-                           height_weights = NULL) {   # <-- NEW: e.g. c(1, 1, 2) to make row 3 twice as tall
+                           height_weights = NULL) {   # e.g. c(1, 1, 2) = row 3 twice as tall
   
   stopifnot(length(row_paths) == length(row_labels))
   if (is.null(height_weights)) height_weights <- rep(1, length(row_paths))
   stopifnot(length(height_weights) == length(row_paths))
+  check_inputs(row_paths)
   
   prep_panel_unlabeled <- function(path, th, top_pad, border_size = "20x20", pdf_density = 300) {
     if (grepl("\\.pdf$", path, ignore.case = TRUE)) {
@@ -57,7 +66,7 @@ combine_figure <- function(row_paths, row_labels, output_basename,
   
   rows_raw <- list()
   for (i in seq_along(row_paths)) {
-    row_target_height <- round(target_height * height_weights[i])  # scale this row's base height by its weight
+    row_target_height <- round(target_height * height_weights[i])
     imgs <- lapply(row_paths[[i]], function(p) prep_panel_unlabeled(p, row_target_height, top_pad))
     
     if (row_gap > 0 && length(imgs) > 1) {
@@ -66,7 +75,6 @@ combine_figure <- function(row_paths, row_labels, output_basename,
       for (j in 2:length(imgs)) imgs_with_gaps <- c(imgs_with_gaps, list(spacer), list(imgs[[j]]))
       imgs <- imgs_with_gaps
     }
-    
     rows_raw[[i]] <- image_append(do.call(c, imgs))
   }
   
@@ -90,7 +98,8 @@ combine_figure <- function(row_paths, row_labels, output_basename,
       x_offsets <- cumsum(c(0, panel_widths_scaled[-length(panel_widths_scaled)]))
     }
     
-    panel_positions[[i]] <- data.frame(x = x_offsets, y = y_cursor, label = row_labels[[i]], stringsAsFactors = FALSE)
+    panel_positions[[i]] <- data.frame(x = x_offsets, y = y_cursor,
+                                       label = row_labels[[i]], stringsAsFactors = FALSE)
     y_cursor <- y_cursor + image_info(rows_scaled[[i]])$height
   }
   
@@ -122,247 +131,11 @@ combine_figure <- function(row_paths, row_labels, output_basename,
   invisible(figure_final_flat)
 }
 
-# Figure 1: Derivation of the 9-gene stromal-associated prognostic signature
-#   A - Volcano plot (stromal DEGs)
-#   B - LASSO cross-validation curve
-#   C - LASSO coefficient path
-#   D - Final 9-gene signature bar plot
-path_volcano    <- "plots1/Stromal-Associated Differentially Expressed Genes.png"
-path_lasso_cv   <- "plots1/Cross Validation Curve lasso.png"
-path_lasso_path <- "plots1/LASSO Coefficient Path.png"
-path_barplot    <- "plots1/lasso gene Prognostic Signature.png"
-
-combine_figure(
-  row_paths  = list(c(path_volcano, path_lasso_cv), c(path_lasso_path, path_barplot)),
-  row_labels = list(c("A", "B"), c("C", "D")),
-  output_basename = "Figure1",
-  output_dir = "plots1/paper_fig"
-)
-
-# Figure 2: Discrimination of the risk score across cohorts
-path_risk_dist   <- "plots1/Risk Score Distr.png"       # Panel A
-path_surv_status <- "plots1/survival status.png"        # Panel B
-path_km_train    <- "plots1/Train KM.png"                # Panel C
-path_km_test     <- "plots1/Test KM.png"                 # Panel D
-path_km_full     <- "plots1/Full KM.png"                 # Panel E
-path_auc_train   <- "plots1/Train AUROC.png"             # Panel F
-path_auc_test    <- "plots1/Test AUROC.png"              # Panel G
-path_auc_full    <- "plots1/Full AUROC.png"              # Panel H
-
-combine_figure(
-  row_paths  = list(
-    c(path_risk_dist, path_surv_status),
-    c(path_km_train, path_km_test, path_km_full),
-    c(path_auc_train, path_auc_test, path_auc_full)
-  ),
-  row_labels = list(
-    c("A", "B"),
-    c("C", "D", "E"),
-    c("F", "G", "H")
-  ),
-  output_basename = "Figure2",
-  output_dir = "plots1/paper_fig"
-)
-
-# Figure 3: Multivariable Cox models
-#   A - Age + stage model
-#   B - Subtype-adjusted model
-path_multicox <- "plots1/multicox subtype-adjusted.png"    # Panel B
-path_multicox_age_stage <- "plots1/multicox age+stage.png"      # Panel A
-
-combine_figure(
-  row_paths  = list(
-    c(path_multicox_age_stage, path_multicox)
-  ),
-  row_labels = list(
-    c("A", "B")
-  ),
-  output_basename = "Figure3",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 4 -- Model calibration and clinical utility
-#   A - Calibration plot, 1-year
-#   B - Calibration plot, 3-year
-#   C - Calibration plot, 5-year
-#   D - Nomogram
-#   E - Decision curve analysis (DCA)
-path_calib_1yr <- "plots1/cal1.png"      # Panel A
-path_calib_3yr <- "plots1/cal3.png"      # Panel B
-path_calib_5yr <- "plots1/cal5.png"      # Panel C
-path_nomogram <- "plots1/Nomogram1.png"              # Panel D
-path_dca       <- "plots1/DCA.png"                  # Panel E
-
-combine_figure(
-  row_paths  = list(
-    c(path_calib_1yr, path_calib_3yr, path_calib_5yr),
-    c(path_nomogram, path_dca)
-  ),
-  row_labels = list(
-    c("A", "B", "C"),
-    c("D", "E")
-  ),
-  output_basename = "Figure4",
-  output_dir = "plots1/paper_fig",
-  row_gap = 60   # <-- adds a 60px white gap between D and E only
-)
-
-# FIGURE 5 -- GSVA Hallmark pathway + CIBERSORT immune infiltration
-#   A - GSVA barplot (significant pathways)
-#   B - GSVA heatmap
-#   C - CIBERSORT cell-type differences by risk group
-#   D - CIBERSORT heatmap
-path_gsva_bar    <- "plots1/GSVA BARPLOT (ALL SIGNIFICANT PATHWAYS).png"
-path_gsva_heat   <- "plots1/GSVA HEATMAP (ALL SIGNIFICANT PATHWAYS).png"
-path_ciber_vio   <- "plots1/IMMUNE CELL DIFFERENCES ACROSS RISK GROUPS.png"
-path_ciber_heat  <- "plots1/IMMUNE HEATMAP.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_gsva_bar, path_gsva_heat),
-    c(path_ciber_vio, path_ciber_heat)
-  ),
-  row_labels = list(c("A", "B"), c("C", "D")),
-  output_basename = "Figure5",
-  output_dir = "plots1/paper_fig",
-  row_gap = 60   # <-- adds a 60px white gap between A/B and between C/D
-)
-
-# FIGURE 6: Single-cell resolution validation of the 9-gene signature
-#   A - UMAP with 28 annotated cell type clusters
-#   B - UMAP colored by combined 9-gene signature module score
-#   C - Module score violin (risk-associated vs. protective) across 24 cell types
-path_umap_clusters <- "plots1/scRNA/FINAL_Celltype_Annotation_UMAP.png"                    # Panel A
-path_umap_9gene    <- "plots1/scRNA/FINAL_Cellular_Distribution_9Gene_Signature.png"       # Panel B
-path_modscore      <- "plots1/scRNA/FINAL_Risk_vs_Protective_Violin.png"                   # Panel C
-
-combine_figure(
-  row_paths  = list(
-    c(path_umap_clusters, path_umap_9gene),
-    c(path_modscore)
-  ),
-  row_labels = list(c("A", "B"), c("C")),
-  output_basename = "Figure6",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 7: Molecular subtype, TMB, and HRD confound resolution
-#   A - Molecular subtype composition by risk group
-#   B - Significance summary (before/after adjustment)
-#   C - TMB by risk group, within subtype
-#   D - HRD by risk group, within subtype
-path_subtype     <- "plots1/tmb_hrd_figures_clean/A3_panelA_subtype.png"       # Panel A
-path_significance <- "plots1/tmb_hrd_figures_clean/A3_panelD_significance.png" # Panel D
-path_tmb         <- "plots1/tmb_hrd_figures_clean/A3_panelB_TMB.png"           # Panel B
-path_hrd         <- "plots1/tmb_hrd_figures_clean/A3_panelC_HRD.png"           # Panel C
-
-combine_figure(
-  row_paths  = list(
-    c(path_subtype, path_significance),
-    c(path_tmb),
-    c(path_hrd)
-  ),
-  row_labels = list(
-    c("A", "B"),
-    c("C"),
-    c("D")
-  ),
-  output_basename = "Figure7",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 8: Immunotherapy-response evidence (TIDE, Responder Rate, IPS)
-path_tide      <- "plots1/tide_figures_clean/TIDE.png"
-path_responder <- "plots1/tide_figures_clean/Responder_Rate_Barplot.png"
-path_ips       <- "plots1/tide_figures_clean/IPS_Boxplot.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_tide, path_responder, path_ips)
-  ),
-  row_labels = list(
-    c("A", "B", "C")
-  ),
-  output_basename = "Figure8",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 9: Exclusion mechanism decomposition
-path_dysexc  <- "plots1/tide_figures_clean/DysfunctionExclusion.png"
-path_cells   <- "plots1/tide_figures_clean/CellTypes.png"
-path_mech    <- "plots1/tide_figures_clean/Mechanism.png"
-path_checkpt <- "plots1/tide_figures_clean/Checkpoints.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_dysexc, path_cells),
-    c(path_mech, path_checkpt)
-  ),
-  row_labels = list(
-    c("A", "B"),
-    c("C", "D")
-  ),
-  output_basename = "Figure9",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 10: Drug sensitivity across risk groups
-path_drug_forest <- "plots1/drug_figures_clean/drug_panelA_forest.png"
-path_drug_boxplots <- "plots1/drug_figures_clean/drug_panelB_boxplots.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_drug_forest),
-    c(path_drug_boxplots)
-  ),
-  row_labels = list(
-    c("A"),
-    c("B")
-  ),
-  output_basename = "Figure10",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 11: Checkpoint and TME replication (CPTAC-UCEC)
-path_cptac_checkpoints <- "plots1/cptac_figures/cptac_panelA_checkpoints.png"
-path_cptac_tme         <- "plots1/cptac_figures/cptac_panelB_TME.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_cptac_checkpoints),
-    c(path_cptac_tme)
-  ),
-  row_labels = list(
-    c("A"),
-    c("B")
-  ),
-  output_basename = "Figure11",
-  output_dir = "plots1/paper_fig"
-)
-
-# FIGURE 12: Immunotherapy-response and pathway replication (CPTAC-UCEC)
-path_cptac_tide        <- "plots1/cptac_figures/CPTAC_TIDE.png"
-path_cptac_responder   <- "plots1/cptac_figures/CPTAC_Responder_Rate.png"
-path_cptac_gsva        <- "plots1/cptac_figures/CPTAC_GSVA_Replication.png"
-
-combine_figure(
-  row_paths  = list(
-    c(path_cptac_tide, path_cptac_responder),
-    c(path_cptac_gsva)
-  ),
-  row_labels = list(
-    c("A", "B"),
-    c("C")
-  ),
-  output_basename = "Figure12",
-  output_dir = "plots1/paper_fig"
-)
-
-standardize_figure <- function(input_path, output_basename, output_dir = "plots1/paper_fig",
+# For an already-finished single-panel image: 300 DPI, no alpha, LZW TIFF.
+standardize_figure <- function(input_path, output_basename, output_dir = OUT_DIR,
                                quantize_png = TRUE) {
-  
+  check_inputs(input_path)
   img <- image_read(input_path)
-  
   img_flat <- image_flatten(image_background(img, "white"))
   img_flat <- image_background(img_flat, "white", flatten = TRUE)
   
@@ -375,33 +148,161 @@ standardize_figure <- function(input_path, output_basename, output_dir = "plots1
   image_write(png_out, png_path, format = "png", density = "300x300")
   image_write(img_flat, tiff_path, format = "tiff", density = "300x300", compression = "LZW")
   
-  cat("Saved:", png_path, "\n")
-  cat("Saved:", tiff_path, "\n")
-  
+  cat("Saved:", png_path, "\nSaved:", tiff_path, "\n")
   print(img_flat)
   invisible(img_flat)
 }
 
-# FIGURE 13 -- CRISPR essentiality (DepMap)
-standardize_figure(
-  input_path = "plots1/depmap_figures/DepMap_signature_gene_essentiality.png",
-  output_basename = "Figure13",
-  output_dir = "plots1/paper_fig" 
-)
-
-# SUPPLEMENTARY FIGURE S1: Risk-associated and protective program UMAPs
-#   A - UMAP colored by risk-associated program score
-#   B - UMAP colored by protective program score
-path_umap_risk       <- "plots1/scRNA/FINAL_RiskAssociated_Program_FeaturePlot.png"    # Panel A
-path_umap_protective <- "plots1/scRNA/FINAL_ProtectiveImmune_Program_FeaturePlot.png"  # Panel B
-
+# --- Figure 2: derivation of the stromal-associated prognostic signature ------
+#   A volcano plot (stromal DEGs)   B LASSO cross-validation curve
+#   C LASSO coefficient path        D final signature bar plot
 combine_figure(
   row_paths  = list(
-    c(path_umap_risk, path_umap_protective)
+    c("plots1/Stromal-Associated Differentially Expressed Genes.png",
+      "plots1/Cross Validation Curve lasso.png"),
+    c("plots1/LASSO Coefficient Path.png",
+      "plots1/lasso gene Prognostic Signature.png")
   ),
-  row_labels = list(
-    c("A", "B")
-  ),
-  output_basename = "SupplementaryFigureS1",
-  output_dir = "plots1/paper_fig"
+  row_labels = list(c("A", "B"), c("C", "D")),
+  output_basename = "Figure2"
 )
+
+# --- Figure 3: discrimination of the risk score across cohorts ----------------
+#   A risk score distribution   B survival status
+#   C-E Kaplan-Meier (train, test, full)
+#   F-H time-dependent AUROC (train, test, full)
+combine_figure(
+  row_paths  = list(
+    c("plots1/Risk Score Distr.png", "plots1/survival status.png"),
+    c("plots1/Train KM.png", "plots1/Test KM.png", "plots1/Full KM.png"),
+    c("plots1/Train AUROC.png", "plots1/Test AUROC.png", "plots1/Full AUROC.png")
+  ),
+  row_labels = list(c("A", "B"), c("C", "D", "E"), c("F", "G", "H")),
+  output_basename = "Figure3"
+)
+
+# --- Figure 4: multivariable Cox models ---------------------------------------
+#   A age + stage adjusted   B molecular subtype adjusted
+combine_figure(
+  row_paths  = list(
+    c("plots1/multicox age+stage.png", "plots1/multicox subtype-adjusted.png")
+  ),
+  row_labels = list(c("A", "B")),
+  output_basename = "Figure4"
+)
+
+# --- Figure 5: calibration and clinical utility -------------------------------
+#   A-C calibration (1, 3, 5 years)   D nomogram   E decision curve
+combine_figure(
+  row_paths  = list(
+    c("plots1/cal1.png", "plots1/cal3.png", "plots1/cal5.png"),
+    c("plots1/Nomogram1.png", "plots1/DCA.png")
+  ),
+  row_labels = list(c("A", "B", "C"), c("D", "E")),
+  output_basename = "Figure5",
+  row_gap = 60
+)
+
+# --- Figure 6: GSVA Hallmark pathways and CIBERSORT immune infiltration -------
+#   A GSVA bar plot   B GSVA heatmap
+#   C CIBERSORT differences   D CIBERSORT heatmap
+combine_figure(
+  row_paths  = list(
+    c("plots1/GSVA BARPLOT (ALL SIGNIFICANT PATHWAYS).png",
+      "plots1/GSVA HEATMAP (ALL SIGNIFICANT PATHWAYS).png"),
+    c("plots1/IMMUNE CELL DIFFERENCES ACROSS RISK GROUPS.png",
+      "plots1/IMMUNE HEATMAP.png")
+  ),
+  row_labels = list(c("A", "B"), c("C", "D")),
+  output_basename = "Figure6",
+  row_gap = 60
+)
+
+# --- Figure 7: single-cell analysis (5 primary tumours; one finished image) ---
+standardize_figure(
+  input_path = "plots1/scRNA/Figure7_scRNA.png",
+  output_basename = "Figure7"
+)
+
+# --- Figure 8: molecular subtype, TMB and HRD ---------------------------------
+#   A subtype composition   B significance summary
+#   C TMB within subtype    D HRD within subtype
+combine_figure(
+  row_paths  = list(
+    c("plots1/tmb_hrd_figures_clean/A3_panelA_subtype.png",
+      "plots1/tmb_hrd_figures_clean/A3_panelD_significance.png"),
+    c("plots1/tmb_hrd_figures_clean/A3_panelB_TMB.png"),
+    c("plots1/tmb_hrd_figures_clean/A3_panelC_HRD.png")
+  ),
+  row_labels = list(c("A", "B"), c("C"), c("D")),
+  output_basename = "Figure8"
+)
+
+# --- Figure 9: immunotherapy response (TIDE, responder rate, IPS) -------------
+combine_figure(
+  row_paths  = list(
+    c("plots1/tide_figures_clean/TIDE.png",
+      "plots1/tide_figures_clean/Responder_Rate_Barplot.png",
+      "plots1/tide_figures_clean/IPS_Boxplot.png")
+  ),
+  row_labels = list(c("A", "B", "C")),
+  output_basename = "Figure9"
+)
+
+# --- Figure 10: exclusion mechanism decomposition -----------------------------
+combine_figure(
+  row_paths  = list(
+    c("plots1/tide_figures_clean/DysfunctionExclusion.png",
+      "plots1/tide_figures_clean/CellTypes.png"),
+    c("plots1/tide_figures_clean/Mechanism.png",
+      "plots1/tide_figures_clean/Checkpoints.png")
+  ),
+  row_labels = list(c("A", "B"), c("C", "D")),
+  output_basename = "Figure10"
+)
+
+# --- Figure 11: drug sensitivity across risk groups ---------------------------
+#   A forest plot   B box plots
+combine_figure(
+  row_paths  = list(
+    c("plots1/drug_figures_clean/drug_panelA_forest.png"),
+    c("plots1/drug_figures_clean/drug_panelB_boxplots.png")
+  ),
+  row_labels = list(c("A"), c("B")),
+  output_basename = "Figure11"
+)
+
+# --- Figure 12: CPTAC-UCEC checkpoints and tumour microenvironment ------------
+combine_figure(
+  row_paths  = list(
+    c("plots1/cptac_figures/Figure12A_checkpoints.png"),
+    c("plots1/cptac_figures/Figure12B_TME.png")
+  ),
+  row_labels = list(c("A"), c("B")),
+  output_basename = "Figure12"
+)
+
+# --- Figure 13: CPTAC-UCEC TIDE, responder rate and GSVA ----------------------
+#   A TIDE   B responder rate   C GSVA
+combine_figure(
+  row_paths  = list(
+    c("plots1/cptac_figures/Figure13A_TIDE.png",
+      "plots1/cptac_figures/Figure13B_responders.png"),
+    c("plots1/cptac_figures/Figure13C_GSVA.png")
+  ),
+  row_labels = list(c("A", "B"), c("C")),
+  output_basename = "Figure13"
+)
+
+# --- Figure 14: CRISPR essentiality (DepMap; one finished image) --------------
+standardize_figure(
+  input_path = "plots1/depmap_figures/DepMap_signature_gene_essentiality.png",
+  output_basename = "Figure14"
+)
+
+# --- Final check: list what was written ---------------------------------------
+expected <- c(paste0("Figure", 2:14, ".png"), paste0("Figure", 2:14, ".tiff"))
+found <- file.exists(file.path(OUT_DIR, expected))
+cat("\nWritten:", sum(found), "of", length(expected), "files\n")
+if (!all(found)) cat("Missing:", paste(expected[!found], collapse = ", "), "\n")
+
