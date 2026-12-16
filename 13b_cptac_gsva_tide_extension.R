@@ -1,300 +1,260 @@
-# 13b_cptac_gsva_tide_extension_WL.R
+# ==============================================================================
+# 13b_cptac_gsva_tide_extension.R
+# Purpose: Extend the CPTAC-UCEC analysis of script 13 to Hallmark pathways
+#          (GSVA) and to the TIDE and IPS immunotherapy-response scores, on the
+#          same 102 patients (94 with a subtype for the adjusted models).
 #
-# CPTAC-UCEC extension: GSVA Hallmark pathways, TIDE and IPS by risk group, plus the corresponding figures.
-# Input: cptac_validation/ (from 13), results1/pathway_results.rds  |  Output: cptac_validation/, plots1/cptac_figures/
+# Parts:   E  GSVA Hallmark pathways (+ Figure 13C)
+#          F  TIDE (+ Figures 13A, 13B and the TIDE component figure)
+#          G  IPS
+#
+# Notes:   CPTAC expression is already log2(x + 1) and is not logged again.
+#          TIDE needs median-centred input and is run with TIDEpy (conda
+#          environment "tide_env").
+#          IPS has lower confidence here: it uses per-sample z-scores on an
+#          RNA-seq matrix from a different pipeline than TCGA.
+#          All p-values labelled "FDR" are Benjamini-Hochberg within each family.
+#
+# Input:   cptac_r/cptac_ucec_102.rds, cptac_r/checkpoints/cptac_groups_subtype.csv
+#          (from 13_cptac_external_validation.R)
+#          results1/pathway_results.rds (from 04_gsva.R), ips_calc/IPS_genes.txt
+# Output:  cptac_r/gsva, cptac_r/tide, cptac_r/ips
+#          plots1/cptac_figures/   (figures, 300 dpi)
+# ==============================================================================
 
-library(GSVA)
-library(msigdbr)
-library(limma)
-library(dplyr)
-library(reticulate)
-
+# --- Setup --------------------------------------------------------------------
+setwd("E:/TCGA_UCEC_Project")
+options(timeout = 1200, width = 170)
 set.seed(123)
 
-# GSVA HALLMARK PATHWAYS ON CPTAC
-cptac_expr_raw <- readRDS("cptac_validation/cptac_expr_raw.rds")
-cptac_merged_cp <- readRDS("cptac_validation/cptac_final_validation_data.rds")
+for (p in c("ggplot2", "reticulate", "msigdbr", "scales"))
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
+if (!requireNamespace("GSVA", quietly = TRUE)) BiocManager::install("GSVA", update = FALSE, ask = FALSE)
+suppressPackageStartupMessages({ library(ggplot2); library(GSVA); library(msigdbr) })
 
-# Build gene x patient matrix from CPTAC's RSEM data
-cptac_expr_mat_full <- cptac_expr_raw %>%
-  distinct(Hugo_Symbol, .keep_all = TRUE) %>%
-  filter(!is.na(Hugo_Symbol), Hugo_Symbol != "")
-rownames(cptac_expr_mat_full) <- cptac_expr_mat_full$Hugo_Symbol
-cptac_expr_mat_full <- as.matrix(
-  cptac_expr_mat_full %>% dplyr::select(-Hugo_Symbol, -Entrez_Gene_Id)
-)
+for (dr in c("cptac_r/gsva", "cptac_r/tide", "cptac_r/ips", "plots1/cptac_figures"))
+  dir.create(dr, recursive = TRUE, showWarnings = FALSE)
 
-# RSEM values are typically already non-negative counts/TPM-like; log-transform
-# for GSVA, consistent with standard practice (TCGA side used VST, an
-# analogous variance-stabilized log-scale transform)
-cptac_expr_log <- log2(cptac_expr_mat_full + 1)
+sig9 <- c("TIMP3", "PTGIS", "IHH", "PPP1R16B", "CTSW", "ZNF683", "DIO2", "SPN", "GZMK")
+cols_rg <- c(Low = "#6BBFB0", High = "salmon")
 
-cat("[CHECK] CPTAC expression matrix for GSVA:", dim(cptac_expr_log), "\n")
-
-hallmark_df <- msigdbr(species = "Homo sapiens", category = "H")
-hallmark_list <- split(hallmark_df$gene_symbol, hallmark_df$gs_name)
-stopifnot(length(hallmark_list) == 50)
-
-gsva_param_cptac <- gsvaParam(
-  exprData = cptac_expr_log,
-  geneSets = hallmark_list,
-  kcdf = "Gaussian"
-)
-gsva_res_cptac <- gsva(gsva_param_cptac)
-cat("[CHECK] CPTAC GSVA result dim:", dim(gsva_res_cptac), "\n")   # expect 50 x ~95
-
-gsva_df_cptac <- as.data.frame(t(gsva_res_cptac))
-gsva_df_cptac$patient_id <- rownames(gsva_df_cptac)
-
-cptac_gsva_merged <- merge(cptac_merged_cp, gsva_df_cptac, by = "patient_id")
-stopifnot(nrow(cptac_gsva_merged) == 95)
-
-pathway_results_tcga <- readRDS("results1/pathway_results.rds")
-tcga_sig_pathways <- pathway_results_tcga$Pathway[pathway_results_tcga$adj.P.Val < 0.05]
-cat("[CHECK]", length(tcga_sig_pathways), "TCGA Hallmark pathways significant (FDR<0.05) -- testing these for replication in CPTAC\n")
-missing_pathways_cptac <- setdiff(tcga_sig_pathways, colnames(cptac_gsva_merged))
-if (length(missing_pathways_cptac) > 0) {
-  cat("[CHECK] TCGA-significant pathways NOT found in CPTAC's GSVA output:",
-      paste(missing_pathways_cptac, collapse = ", "), "\n")
+# --- Helper functions (same as script 13) -------------------------------------
+collapse <- function(m, symbol) {
+  keep <- !is.na(symbol) & symbol != ""
+  m <- m[keep, ]; symbol <- symbol[keep]
+  o <- order(apply(m, 1, var), decreasing = TRUE)
+  m <- m[o, ]; symbol <- symbol[o]
+  m <- m[!duplicated(symbol), ]
+  rownames(m) <- symbol[!duplicated(symbol)]
+  m
 }
-stopifnot(all(tcga_sig_pathways %in% colnames(cptac_gsva_merged)))
-
-run_pathway_test_cptac <- function(data, var) {
-  formula_unadj <- as.formula(paste0("`", var, "` ~ risk_group"))
-  wt <- wilcox.test(formula_unadj, data = data)
-  formula_adj <- as.formula(paste0("`", var, "` ~ risk_group + GENOMICS_SUBTYPE"))
-  lm_adj <- lm(formula_adj, data = data)
-  adj_coef <- summary(lm_adj)$coefficients["risk_groupHigh", ]
-  data.frame(
-    pathway      = var,
-    unadj_p      = wt$p.value,
-    logFC        = median(data[[var]][data$risk_group == "High"], na.rm = TRUE) -
-      median(data[[var]][data$risk_group == "Low"],  na.rm = TRUE),
-    adj_estimate = adj_coef["Estimate"],
-    adj_p        = adj_coef["Pr(>|t|)"]
-  )
+load_groups <- function() {
+  d <- read.csv("cptac_r/checkpoints/cptac_groups_subtype.csv")
+  d$risk_group <- factor(d$risk_group, levels = c("Low", "High"))
+  d$subtype[d$subtype %in% ""] <- NA
+  d
+}
+png300 <- function(file, w, h, p) {
+  png(file.path("plots1/cptac_figures", file), width = w, height = h, units = "in", res = 300)
+  print(p); dev.off()
+}
+test_score <- function(d, y, label) {
+  d$y <- y
+  full <- d[!is.na(d$y), ]
+  sub  <- full[!is.na(full$subtype), ]
+  m  <- lm(y ~ risk_group + subtype, data = sub)
+  cf <- summary(m)$coefficients["risk_groupHigh", ]
+  ci <- confint(m)["risk_groupHigh", ]
+  data.frame(score = label, n_unadj = nrow(full),
+             median_Low  = median(full$y[full$risk_group == "Low"]),
+             median_High = median(full$y[full$risk_group == "High"]),
+             unadj_p = wilcox.test(y ~ risk_group, data = full, exact = FALSE)$p.value,
+             n_adj = nobs(m), adj_estimate = unname(cf["Estimate"]),
+             adj_CI_low = unname(ci[1]), adj_CI_high = unname(ci[2]),
+             adj_p = unname(cf["Pr(>|t|)"]))
+}
+# Expression matrix with gene symbols (already log2(x + 1); not logged again)
+expr_symbols <- function(obj, ids) {
+  m <- obj$expr[, ids]
+  stopifnot(ncol(m) == 102, !anyNA(m), max(m) < 30)
+  collapse(m, obj$gene_map$gene_name[match(rownames(m), obj$gene_map$gene)])
 }
 
-cptac_pathway_results <- do.call(rbind, lapply(tcga_sig_pathways, run_pathway_test_cptac, data = cptac_gsva_merged))
-cptac_pathway_results$unadj_p_fdr <- p.adjust(cptac_pathway_results$unadj_p, method = "fdr")
-cptac_pathway_results$adj_p_fdr   <- p.adjust(cptac_pathway_results$adj_p, method = "fdr")
-cptac_pathway_results <- cptac_pathway_results %>% arrange(adj_p_fdr)
+obj <- readRDS("cptac_r/cptac_ucec_102.rds")
 
-cat("\n=== CPTAC: GSVA pathway replication (of TCGA's FDR-significant pathways) ===\n")
-print(cptac_pathway_results, digits = 4)
+# --- Part E. GSVA Hallmark pathways (+ Figure 13C) ----------------------------
+d <- load_groups()
+m <- expr_symbols(obj, d$case_id)
+cat("[CHECK] CPTAC expression matrix for GSVA:", dim(m), "\n")
+h <- if ("collection" %in% names(formals(msigdbr))) msigdbr(species = "Homo sapiens", collection = "H") else
+  msigdbr(species = "Homo sapiens", category = "H")
+sets <- lapply(split(h$gene_symbol, h$gs_name), unique); stopifnot(length(sets) == 50)
+scores <- gsva(gsvaParam(exprData = m, geneSets = sets, kcdf = "Gaussian"))
+stopifnot(nrow(scores) == 50, identical(colnames(scores), d$case_id))
+saveRDS(scores, "cptac_r/gsva/cptac_gsva_scores.rds")
 
-n_same_direction <- sum(sign(cptac_pathway_results$logFC) ==
-                          sign(pathway_results_tcga$logFC[match(cptac_pathway_results$pathway, pathway_results_tcga$Pathway)]))
-n_replicated <- sum(cptac_pathway_results$adj_p_fdr < 0.05)
+# Test the pathways that were significant in TCGA (the number is taken from the file)
+tcga <- readRDS("results1/pathway_results.rds")
+tcga <- tcga[tcga$adj.P.Val < 0.05, ]; paths <- as.character(tcga$Pathway)
+cat("[CHECK]", length(paths), "TCGA Hallmark pathways significant (FDR<0.05) -- tested in CPTAC\n")
+stopifnot(length(paths) > 0, all(paths %in% rownames(scores)))
+res <- do.call(rbind, lapply(paths, function(v) {
+  r <- test_score(d, as.numeric(scores[v, d$case_id]), v)
+  r$unadj_median_diff <- r$median_High - r$median_Low
+  names(r)[1] <- "pathway"; r
+}))
+res$unadj_fdr <- p.adjust(res$unadj_p, "BH"); res$adj_fdr <- p.adjust(res$adj_p, "BH")
+res$TCGA_logFC <- tcga$logFC[match(res$pathway, paths)]
+res$same_dir_unadj <- sign(res$unadj_median_diff) == sign(res$TCGA_logFC)
+res$same_dir_adj   <- sign(res$adj_estimate) == sign(res$TCGA_logFC)
+res <- res[order(res$adj_fdr), ]
+cat("\n=== CPTAC: GSVA pathways (of TCGA's FDR-significant pathways) ===\n")
+print(res, digits = 4, row.names = FALSE)
+cat("[CHECK] Adjusted FDR < 0.05:", sum(res$adj_fdr < 0.05), "/", nrow(res),
+    "| AND same direction:", sum(res$adj_fdr < 0.05 & res$same_dir_adj), "\n")
+write.csv(res, "cptac_r/gsva/cptac_gsva_results.csv", row.names = FALSE)
 
-cat("\n[CHECK] Pathways with same direction as TCGA:", n_same_direction, "/", length(tcga_sig_pathways), "\n")
-cat("[CHECK] Pathways surviving FDR+subtype adjustment in CPTAC:", n_replicated, "/", length(tcga_sig_pathways), "\n")
+# Signature genes that are members of the Hallmark sets
+hit <- unique(as.data.frame(h[h$gs_name %in% res$pathway & h$gene_symbol %in% sig9, c("gs_name", "gene_symbol")]))
+hit$RNA_adj_fdr <- res$adj_fdr[match(hit$gs_name, res$pathway)]
+print(hit[order(hit$gs_name), ], row.names = FALSE)
 
-write.csv(cptac_pathway_results, "cptac_validation/cptac_gsva_pathway_results.csv", row.names = FALSE)
-saveRDS(cptac_gsva_merged, "cptac_validation/cptac_gsva_merged.rds")
+# Figure 13C
+tc <- readRDS("results1/pathway_results.rds"); tc <- tc[match(res$pathway, as.character(tc$Pathway)), ]
+stopifnot(nrow(res) == 32, !anyNA(tc$logFC))
+lv <- c("TCGA-UCEC\n(log fold change)", "CPTAC unadjusted, n = 102\n(median difference)",
+        "CPTAC adjusted, n = 94\n(model estimate)")
+df <- rbind(data.frame(pathway = res$pathway, panel = lv[1], est = tc$logFC, fdr = tc$adj.P.Val),
+            data.frame(pathway = res$pathway, panel = lv[2], est = res$unadj_median_diff, fdr = res$unadj_fdr),
+            data.frame(pathway = res$pathway, panel = lv[3], est = res$adj_estimate, fdr = res$adj_fdr))
+df$panel <- factor(df$panel, levels = lv)
+ord <- as.character(tc$Pathway)[order(tc$logFC)]
+df$pathway <- factor(df$pathway, levels = ord, labels = gsub("_", " ", sub("HALLMARK_", "", ord)))
+df$sig <- factor(ifelse(df$fdr < 0.05, "FDR < 0.05", "FDR >= 0.05"), levels = c("FDR < 0.05", "FDR >= 0.05"))
+p <- ggplot(df, aes(est, pathway, colour = panel, shape = sig)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(size = 2.4, stroke = 0.9) +
+  facet_wrap(~ panel, nrow = 1, scales = "free_x") +
+  scale_colour_manual(values = setNames(c("#2166AC", "#B2182B", "#B2182B"), lv), guide = "none") +
+  scale_shape_manual(values = c("FDR < 0.05" = 16, "FDR >= 0.05" = 1), name = NULL, drop = FALSE) +
+  scale_x_continuous(breaks = scales::breaks_pretty(n = 4)) +
+  labs(x = "High vs Low risk", y = NULL) + theme_bw(base_size = 10) +
+  theme(legend.position = "top", panel.grid.minor = element_blank(),
+        strip.text = element_text(size = 9, face = "bold"), axis.text.y = element_text(size = 8))
+png300("Figure13C_GSVA.png", 11, 8, p)
+cat("[SAVED] cptac_r/gsva/ + Figure13C_GSVA.png | Part E finished.\n")
 
-# Median-center CPTAC expression (TIDE's documented requirement)
-cptac_gene_medians <- apply(cptac_expr_log, 1, median, na.rm = TRUE)
-cptac_expr_tide_centered <- sweep(cptac_expr_log, 1, cptac_gene_medians, FUN = "-")
-
-med_check_cptac <- summary(apply(cptac_expr_tide_centered, 1, median))
-stopifnot(abs(med_check_cptac["Median"]) < 1e-8)
-cat("\n[CHECK] CPTAC gene-wise median after centering (expect ~0):", med_check_cptac["Median"], "\n")
-
-cptac_tide_export <- data.frame(GeneSymbol = rownames(cptac_expr_tide_centered),
-                                cptac_expr_tide_centered, check.names = FALSE)
-write.table(cptac_tide_export, file = "cptac_validation/tide_input_cptac_n95.txt",
-            sep = "\t", quote = FALSE, row.names = FALSE)
-
+# --- Part F. TIDE (TIDEpy through reticulate), statistics and figures ---------
 Sys.setenv(CONDA_SOLVER = "classic")
-reticulate::use_condaenv("tide_env", required = TRUE)
-
-py_run_string("
+library(reticulate); use_condaenv("tide_env", required = TRUE)
+d <- load_groups()
+m  <- expr_symbols(obj, d$case_id)
+mc <- sweep(m, 1, apply(m, 1, median), "-")                 # TIDE needs median-centred input
+stopifnot(max(abs(apply(mc, 1, median))) < 1e-8)
+cat("[CHECK] Gene-wise median after centering (expect ~0): OK\n")
+inp <- "cptac_r/tide/tide_input_cptac_n102.txt"; res_file <- "cptac_r/tide/tide_scores_cptac_n102.csv"
+write.table(data.frame(GeneSymbol = rownames(mc), mc, check.names = FALSE),
+            inp, sep = "\t", quote = FALSE, row.names = FALSE)
+py_run_string(sprintf("
 import pandas as pd
+from importlib.metadata import version
 from tidepy.pred import TIDE
- 
-df = pd.read_csv('cptac_validation/tide_input_cptac_n95.txt', sep='\t', index_col=0)
-print('CPTAC TIDE input shape:', df.shape)
- 
+df = pd.read_csv(r'%s', sep='\\t', index_col=0)
+print('Python input shape:', df.shape)
 result = TIDE(df, cancer='Other', pretreat=False, ignore_norm=True, vthres=0.)
-result.to_csv('cptac_validation/tide_scores_cptac_n95.csv')
-")
+result.to_csv(r'%s')
+print('tidepy version:', version('tidepy'))
+", normalizePath(inp, winslash = "/"),
+                      file.path(normalizePath("cptac_r/tide", winslash = "/"), "tide_scores_cptac_n102.csv")))
+stopifnot(file.exists(res_file))
+tide <- read.csv(res_file, row.names = 1, check.names = FALSE)
+cat("[CHECK] TIDE output columns:", names(tide), "\n")
 
-cptac_tide_scores <- read.csv("cptac_validation/tide_scores_cptac_n95.csv", row.names = 1)
-cptac_tide_scores$patient_id <- rownames(cptac_tide_scores)
-stopifnot(nrow(cptac_tide_scores) == 95)
-cat("[CHECK] CPTAC TIDE scores:", nrow(cptac_tide_scores), "patients\n")
+# TIDE statistics
+tide$case_id <- rownames(tide)
+x <- merge(d, tide, by = "case_id"); stopifnot(nrow(x) == 102)
+main <- test_score(x, x$TIDE, "TIDE")
+vars <- c("Exclusion", "Dysfunction", "CAF", "MDSC", "TAM M2")
+comp <- do.call(rbind, lapply(vars, function(v) test_score(x, x[[v]], v)))
+comp$unadj_fdr <- p.adjust(comp$unadj_p, "BH")
+comp$adj_fdr   <- p.adjust(comp$adj_p, "BH")
+stopifnot(main$n_adj == 94)
+cat("\n=== CPTAC: TIDE ===\n"); print(main); print(comp)
+write.csv(x,    "cptac_r/tide/cptac_tide_merged_102.csv", row.names = FALSE)
+write.csv(main, "cptac_r/tide/cptac_tide_main.csv", row.names = FALSE)
+write.csv(comp, "cptac_r/tide/cptac_tide_components.csv", row.names = FALSE)
 
-cptac_tide_merged <- merge(cptac_merged_cp, cptac_tide_scores, by = "patient_id")
-stopifnot(nrow(cptac_tide_merged) == 95)
+# Figures 13A, 13B and the TIDE component figure
+base_th <- theme_bw(base_size = 11) + theme(panel.grid.minor = element_blank(), plot.subtitle = element_text(size = 9))
+set.seed(123)
+pA <- ggplot(x, aes(risk_group, TIDE, fill = risk_group)) +
+  geom_boxplot(width = 0.6, alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, size = 0.9, alpha = 0.6) +
+  scale_fill_manual(values = cols_rg, guide = "none") +
+  labs(x = "Risk group", y = "TIDE score",
+       subtitle = sprintf("Unadjusted p = %.2g (n = 102)\nSubtype-adjusted p = %.2g (n = 94)",
+                          main$unadj_p, main$adj_p)) + base_th
+png300("Figure13A_TIDE.png", 4.5, 4.5, pA)
 
-cat("\n=== CPTAC: TIDE unadjusted ===\n")
-print(wilcox.test(TIDE ~ risk_group, data = cptac_tide_merged))
-cat("\n=== CPTAC: TIDE subtype-adjusted ===\n")
-tide_adj_coef_cptac <- summary(lm(TIDE ~ risk_group + GENOMICS_SUBTYPE, data = cptac_tide_merged))$coefficients["risk_groupHigh", ]
-print(tide_adj_coef_cptac)
+resp <- as.character(x$Responder) %in% c("True", "TRUE")
+tab <- table(x$risk_group, factor(resp, levels = c(FALSE, TRUE)))
+stopifnot(tab["Low", "TRUE"] == 28, tab["High", "TRUE"] == 9)
+b <- data.frame(risk_group = factor(c("Low", "High"), levels = c("Low", "High")),
+                yes = as.vector(tab[c("Low", "High"), "TRUE"]),
+                n = as.vector(rowSums(tab)[c("Low", "High")]))
+b$pct <- 100 * b$yes / b$n
+pB <- ggplot(b, aes(risk_group, pct, fill = risk_group)) + geom_col(width = 0.6) +
+  geom_text(aes(label = sprintf("%.1f%%\n(%d/%d)", pct, yes, n)), vjust = -0.3, size = 3.5) +
+  scale_fill_manual(values = cols_rg, guide = "none") +
+  scale_y_continuous(limits = c(0, 75), expand = c(0, 0)) +
+  labs(x = "Risk group", y = "Predicted responders (%)",
+       subtitle = sprintf("Unadjusted chi-square p = %.2g", chisq.test(tab)$p.value)) + base_th
+png300("Figure13B_responders.png", 4.5, 4.5, pB)
 
-# Responder rate comparison
-cptac_responder_table <- table(cptac_tide_merged$risk_group, cptac_tide_merged$Responder)
-cat("\n[CHECK] CPTAC responder rate by risk group:\n")
-print(prop.table(cptac_responder_table, margin = 1))
-print(chisq.test(cptac_responder_table))
+lab <- sapply(vars, function(v) {
+  z <- comp[comp$score == v, ]
+  sprintf("%s\nUnadjusted FDR = %.2g\nAdjusted FDR = %.2g", v, z$unadj_fdr, z$adj_fdr)
+})
+long <- do.call(rbind, lapply(vars, function(v)
+  data.frame(risk_group = x$risk_group, value = x[[v]], panel = lab[[v]])))
+long$panel <- factor(long$panel, levels = unname(lab))
+set.seed(123)
+pS <- ggplot(long, aes(risk_group, value, fill = risk_group)) +
+  geom_boxplot(width = 0.6, alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, size = 0.7, alpha = 0.55) +
+  facet_wrap(~ panel, scales = "free_y", ncol = 3) +
+  scale_fill_manual(values = cols_rg, guide = "none") +
+  labs(x = "Risk group", y = "TIDE component score") + base_th + theme(strip.text = element_text(size = 9))
+png300("FigureS_CPTAC_TIDE_components.png", 8, 6.5, pS)
+cat("[SAVED] cptac_r/tide/ + TIDE figures | Part F finished.\n")
 
-dir.create("cptac_validation/ips_calc", showWarnings = FALSE)
-cptac_ips_export <- data.frame(GeneSymbol = rownames(cptac_expr_mat_full),
-                               cptac_expr_mat_full, check.names = FALSE)
-write.table(cptac_ips_export, file = "cptac_validation/ips_calc/EXPR.txt",
-            sep = "\t", quote = FALSE, row.names = FALSE)
-
+# --- Part G. Immunophenoscore (lower confidence, see header) ------------------
+d <- load_groups(); m <- expr_symbols(obj, d$case_id)
 stopifnot(file.exists("ips_calc/IPS_genes.txt"))
-file.copy("ips_calc/IPS_genes.txt", "cptac_validation/ips_calc/IPS_genes.txt", overwrite = TRUE)
+G <- read.delim("ips_calc/IPS_genes.txt", check.names = FALSE)
+stopifnot(all(c("GENE", "NAME", "WEIGHT") %in% names(G)))
+G$GENE <- as.character(G$GENE); G$NAME <- as.character(G$NAME)
+groups <- unique(G$NAME); stopifnot(length(groups) == 26)
+miss <- setdiff(G$GENE, rownames(m))
+cat("[CHECK] IPS genes:", length(unique(G$GENE)), "| missing from CPTAC:", length(miss), "\n")
+if (length(miss)) print(miss)
+ipsmap <- function(x) if (x <= 0) 0 else if (x >= 3) 10 else round(x * 10 / 3)
+ips <- do.call(rbind, lapply(colnames(m), function(s) {
+  ge <- m[, s]
+  z  <- (ge[match(G$GENE, rownames(m))] - mean(ge)) / sd(ge)
+  wg <- sapply(groups, function(g) mean(z[G$NAME == g], na.rm = TRUE) * mean(G$WEIGHT[G$NAME == g]))
+  stopifnot(all(is.finite(wg)))
+  p <- c(MHC = mean(wg[1:10]), CP = mean(wg[11:20]), EC = mean(wg[21:24]), SC = mean(wg[25:26]))
+  data.frame(case_id = s, t(p), AZ = sum(p), IPS = ipsmap(sum(p)))
+}))
+x <- merge(d, ips, by = "case_id"); stopifnot(nrow(x) == 102, all(x$IPS >= 0 & x$IPS <= 10))
+res <- test_score(x, x$IPS, "IPS")
+cat("\n=== CPTAC: IPS ===\n")
+print(res, digits = 4, row.names = FALSE); print(table(x$risk_group, x$IPS))
+write.csv(res, "cptac_r/ips/cptac_ips_results.csv", row.names = FALSE)
+write.csv(x,   "cptac_r/ips/cptac_ips_scores_102.csv", row.names = FALSE)
+cat("[SAVED] cptac_r/ips/ | Part G finished.\n")
 
-ipsmap <- function(x) {
-  if (x <= 0) return(0)
-  if (x >= 3) return(10)
-  return(round(x * 10 / 3, digits = 0))
-}
-
-gene_expression_cptac <- read.table("cptac_validation/ips_calc/EXPR.txt", row.names = 1,
-                                    header = TRUE, sep = "\t", check.names = FALSE)
-IPSG <- read.table("cptac_validation/ips_calc/IPS_genes.txt", header = TRUE, sep = "\t", check.names = FALSE)
-unique_ips_genes <- as.vector(unique(IPSG$NAME))
-sample_names_cptac <- names(gene_expression_cptac)
-
-missing_genes_cptac <- setdiff(as.vector(IPSG$GENE), rownames(gene_expression_cptac))
-cat("\n[CHECK] IPS genes missing from CPTAC expression matrix:",
-    if(length(missing_genes_cptac)==0) "NONE" else paste(missing_genes_cptac, collapse=", "), "\n")
-
-IPS <- MHC <- CP <- EC <- SC <- AZ <- numeric(length(sample_names_cptac))
-for (i in seq_along(sample_names_cptac)) {
-  GE  <- gene_expression_cptac[[i]]
-  Z1  <- (gene_expression_cptac[as.vector(IPSG$GENE), i] - mean(GE)) / sd(GE)
-  W1  <- IPSG$WEIGHT
-  MIG <- WEIGHT <- numeric(length(unique_ips_genes))
-  for (k in seq_along(unique_ips_genes)) {
-    gen <- unique_ips_genes[k]
-    MIG[k]    <- mean(Z1[which(as.vector(IPSG$NAME) == gen)], na.rm = TRUE)
-    WEIGHT[k] <- mean(W1[which(as.vector(IPSG$NAME) == gen)])
-  }
-  WG <- MIG * WEIGHT
-  MHC[i] <- mean(WG[1:10]); EC[i] <- mean(WG[21:24]); SC[i] <- mean(WG[25:26]); CP[i] <- mean(WG[11:20])
-  AZ[i]  <- sum(MHC[i], CP[i], EC[i], SC[i])
-  IPS[i] <- ipsmap(AZ[i])
-}
-
-cptac_ips_df <- data.frame(patient_id = sample_names_cptac, MHC = MHC, EC = EC, SC = SC, CP = CP, AZ = AZ, IPS = IPS)
-stopifnot(nrow(cptac_ips_df) == 95, all(cptac_ips_df$IPS >= 0 & cptac_ips_df$IPS <= 10))
-cat("[CHECK] CPTAC IPS scores: n=", nrow(cptac_ips_df), " range=[", min(cptac_ips_df$IPS), ",", max(cptac_ips_df$IPS), "]\n")
-
-cptac_ips_merged <- merge(cptac_merged_cp, cptac_ips_df, by = "patient_id")
-cat("\n=== CPTAC: IPS unadjusted ===\n")
-print(wilcox.test(IPS ~ risk_group, data = cptac_ips_merged))
-cat("\n=== CPTAC: IPS subtype-adjusted ===\n")
-print(summary(lm(IPS ~ risk_group + GENOMICS_SUBTYPE, data = cptac_ips_merged))$coefficients["risk_groupHigh", ])
-
-# SAVE ALL RESULTS
-cptac_full_extension <- cptac_tide_merged %>%
-  merge(cptac_ips_df, by = "patient_id") %>%
-  merge(gsva_df_cptac, by = "patient_id")
-
-saveRDS(cptac_full_extension, "cptac_validation/cptac_full_extension.rds")
-cptac_full_extension <- readRDS("cptac_validation/cptac_full_extension.rds")   # checkpoint reload
-write.csv(cptac_pathway_results, "cptac_validation/cptac_gsva_pathway_results.csv", row.names = FALSE)
-
-cat("\n[SAVED] cptac_validation/cptac_full_extension.rds\n")
-cat("[SAVED] cptac_validation/cptac_gsva_pathway_results.csv\n")
-
-library(ggplot2)
-library(dplyr)
-
-dir.create("plots1/cptac_figures", showWarnings = FALSE, recursive = TRUE)
-
-palette_risk <- c("Low" = "#6BBFB0", "High" = "salmon")
-
-# PLOT 1: CPTAC TIDE score by risk group
-cptac_tide_merged <- readRDS("cptac_validation/cptac_full_extension.rds")
-
-tide_adj_p_label <- sprintf("Subtype-adjusted p = %.4g", tide_adj_coef_cptac["Pr(>|t|)"])
-
-p_cptac_tide <- ggplot(cptac_tide_merged, aes(x = risk_group, y = TIDE, fill = risk_group)) +
-  geom_boxplot(width = 0.5, alpha = 0.85, outlier.size = 0.6) +
-  scale_fill_manual(values = palette_risk, guide = "none") +
-  labs(x = NULL, y = "TIDE Score",
-       title = "CPTAC-UCEC: TIDE Score by Risk Group") +
-  annotate("text", x = 1.5, y = max(cptac_tide_merged$TIDE, na.rm = TRUE) * 1.05,
-           label = tide_adj_p_label, size = 3, fontface = "italic") +
-  theme_minimal(base_size = 11) +
-  theme(plot.title = element_text(face = "bold", size = 11))
-
-p_cptac_tide
-
-ggsave("plots1/cptac_figures/CPTAC_TIDE.png", p_cptac_tide,
-       width = 5.5, height = 4.5, dpi = 300, bg = "white")
-
-# PLOT 2: CPTAC immunotherapy responder rate by risk group
-
-# Responder column, same "True"/"False" string coding as TCGA
-cptac_responder_summary <- cptac_tide_merged %>%
-  group_by(risk_group, Responder) %>%
-  summarise(n = n(), .groups = "drop") %>%
-  group_by(risk_group) %>%
-  mutate(pct = 100 * n / sum(n))
-
-p_cptac_responder <- ggplot(cptac_responder_summary %>% filter(Responder == "True"),
-                            aes(x = risk_group, y = pct, fill = risk_group)) +
-  geom_bar(stat = "identity", width = 0.6) +
-  geom_text(aes(label = paste0(round(pct, 1), "%")), vjust = -0.5, size = 5) +
-  scale_fill_manual(values = palette_risk) +
-  labs(title = "CPTAC-UCEC: Predicted Immunotherapy Responder Rate",
-       x = "", y = "Responder Rate (%)") +
-  ylim(0, max(cptac_responder_summary$pct[cptac_responder_summary$Responder == "True"]) * 1.2) +
-  theme_classic(base_size = 12) +
-  theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 10),
-        legend.position = "none",
-        axis.text = element_text(color = "black"))
-
-ggsave("plots1/cptac_figures/CPTAC_Responder_Rate.png", p_cptac_responder,
-       width = 5, height = 5, dpi = 300, bg = "white")
-
-# PLOT 3: GSVA pathway replication (TCGA vs. CPTAC, effect sizes side by side)
-pathway_results_tcga <- readRDS("results1/pathway_results.rds") %>%
-  filter(adj.P.Val < 0.05) %>%
-  rename(pathway = Pathway) %>%
-  mutate(cohort = "TCGA-UCEC (n=541)", adj_p_fdr = adj.P.Val)
-
-cptac_pathway_results <- read.csv("cptac_validation/cptac_gsva_pathway_results.csv") %>%
-  mutate(cohort = "CPTAC-UCEC (n=95)")
-
-# Match columns needed for plotting
-tcga_plot_data <- pathway_results_tcga %>% dplyr::select(pathway, logFC, adj_p_fdr, cohort)
-cptac_plot_data <- cptac_pathway_results %>% dplyr::select(pathway, logFC, adj_p_fdr, cohort)
-
-combined_pathways <- bind_rows(tcga_plot_data, cptac_plot_data) %>%
-  mutate(
-    sig = ifelse(adj_p_fdr < 0.05, "FDR < 0.05", "n.s."),
-    cohort = factor(cohort, levels = c("TCGA-UCEC (n=541)", "CPTAC-UCEC (n=95)")),
-    pathway_clean = gsub("HALLMARK_", "", pathway),
-    pathway_clean = gsub("_", " ", pathway_clean)
-  )
-
-# Order by TCGA logFC for consistent, readable ordering
-gene_order <- tcga_plot_data %>% arrange(logFC) %>% pull(pathway)
-combined_pathways$pathway <- factor(combined_pathways$pathway, levels = gene_order)
-combined_pathways$pathway_clean <- factor(combined_pathways$pathway_clean,
-                                          levels = gsub("_", " ", gsub("HALLMARK_", "", gene_order)))
-
-p_gsva_replication <- ggplot(combined_pathways, aes(x = logFC, y = pathway_clean, color = cohort, shape = sig)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50") +
-  geom_point(size = 2.5, position = position_dodge(width = 0.5)) +
-  scale_color_manual(values = c("TCGA-UCEC (n=541)" = "#3B6FB6", "CPTAC-UCEC (n=95)" = "#D73027"), name = "Cohort") +
-  scale_shape_manual(values = c("FDR < 0.05" = 16, "n.s." = 1), name = NULL) +
-  labs(x = "Log Fold Change (High- vs. Low-Risk)", y = NULL,
-       title = "GSVA Hallmark Pathway Replication: TCGA vs. CPTAC-UCEC") +
-  theme_minimal(base_size = 10) +
-  theme(plot.title = element_text(face = "bold", size = 11), legend.position = "top",
-        axis.text.y = element_text(size = 7))
-
-ggsave("plots1/cptac_figures/CPTAC_GSVA_Replication.png", p_gsva_replication,
-       width = 9, height = 8, dpi = 300, bg = "white")
-
-cat("[SAVED] 3 CPTAC plots to plots1/cptac_figures/\n")
+writeLines(capture.output(sessionInfo()), "cptac_r/sessionInfo_13b.txt")
+cat("\nSCRIPT 13b DONE (next: 13c_cptac_proteomics.R)\n")

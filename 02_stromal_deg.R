@@ -1,20 +1,31 @@
-# 02_stromal_deg_WL.R
+# ==============================================================================
+# 02_stromal_deg.R
+# Purpose: Define the analytic cohort and the train/test split, score stromal
+#          content with ESTIMATE, and identify stromal-associated genes
+#          (High vs Low stromal score) with limma, using training patients only.
+# Input:   results/mrna_counts.rds, mrna_counts_unique.rds,
+#          clinical_patient.rds, survival_patient.rds
+# Output:  results1/ (split, ESTIMATE scores, DEG tables, candidate-gene matrix)
 #
-# TCGA-UCEC: filtering and VST normalisation, ESTIMATE scores, 75/25 train/test split (seed 123) and High vs Low stromal limma DEGs from the training set only.
-# Input: results/mrna_counts.rds, mrna_counts_unique.rds, clinical_patient.rds, survival_patient.rds  |  Output: results1/
+# The 75/25 split is made before any stromal scoring or gene discovery. The
+# stromal median cutoff and the limma test use the 405 training patients only,
+# so test-set expression does not influence which genes are candidates.
+# The DESeq2 fit defines the gene universe and provides the dispersions needed
+# by vst(); its tumour-vs-normal test is not used.
+# ==============================================================================
 
 library(dplyr)
 library(org.Hs.eg.db)
 library(DESeq2)
 library(edgeR)
 library(limma)
-library(estimate)   # filterCommonGenes(), estimateScore()
+library(estimate)
 
 set.seed(123)
 
 dir.create("results1", showWarnings = FALSE, recursive = TRUE)
 
-# BUILD COMBINED TUMOR + NORMAL COUNT MATRIX
+# --- Tumour + normal count matrix ---------------------------------------------
 mrna_counts         <- readRDS("results/mrna_counts.rds")
 mrna_counts_unique  <- readRDS("results/mrna_counts_unique.rds")
 
@@ -25,20 +36,15 @@ rownames(normal_counts) <- sub("\\..*", "", rownames(normal_counts))
 normal_counts_aligned <- normal_counts[rownames(mrna_counts_unique), ]
 
 deg_counts <- cbind(mrna_counts_unique, normal_counts_aligned)
-dim(deg_counts)   # expect 60,616 genes x 580 samples (545 tumor + 35 normal)
+dim(deg_counts)   # 60,616 genes x 580 samples (545 tumour + 35 normal)
 
 condition <- c(
   rep("Tumor",  ncol(mrna_counts_unique)),
   rep("Normal", ncol(normal_counts_aligned))
 )
-table(condition)   # expect Normal=35, Tumor=545
+table(condition)   # Normal 35, Tumor 545
 
-# DESeq2 SETUP, CPM FILTERING, SIZE-FACTOR/DISPERSION FIT
-# The DESeq() fit is required infrastructure for vst(..., blind=FALSE) later
-# (dispersions must already be estimated). Its Tumor-vs-Normal test results
-# are not used or reported anywhere downstream. This normalization step uses
-# no survival/outcome/grouping labels, so it is NOT a feature-selection step
-# and does not need to be restricted to training data.
+# --- DESeq2 fit, CPM filter ---------------------------------------------------
 col_data <- data.frame(
   row.names = colnames(deg_counts),
   condition = factor(condition)
@@ -51,26 +57,25 @@ dds <- DESeqDataSetFromMatrix(
   colData   = col_data,
   design    = ~condition
 )
-dim(dds)   # expect 60,616 x 580
+dim(dds)   # 60,616 x 580
 
-# CPM filter: keep genes with CPM >= 1 in at least 10 of the 580 samples
+# Keep genes with CPM >= 1 in at least 10 samples
 keep <- rowSums(cpm(counts(dds)) >= 1) >= 10
 dds  <- dds[keep, ]
-dim(dds)   # expect 23,389 x 580
+dim(dds)   # 23,389 x 580
 
 dds <- DESeq(dds)
 saveRDS(dds, "results1/dds_after_DEG.rds")
 
-# SUBSET TO TUMOR-ONLY, VARIANCE-STABILIZING TRANSFORM
-dds <- readRDS("results1/dds_after_DEG.rds")
+# --- Tumour samples, variance-stabilising transformation ----------------------
 dds_tumor <- dds[, dds$condition == "Tumor"]
 design(dds_tumor) <- ~1
 
 vsd      <- vst(dds_tumor, blind = FALSE)
 expr_tum <- assay(vsd)
-dim(expr_tum)   # expect 23,389 x 545
+dim(expr_tum)   # 23,389 x 545
 
-# ENSEMBL -> GENE SYMBOL MAPPING + DUPLICATE COLLAPSE
+# --- Ensembl -> gene symbol; one row per symbol (highest variance) ------------
 gene_symbols <- mapIds(
   org.Hs.eg.db,
   keys      = rownames(expr_tum),
@@ -78,17 +83,15 @@ gene_symbols <- mapIds(
   keytype   = "ENSEMBL",
   multiVals = "first"
 )
-table(is.na(gene_symbols))   # expect FALSE=19,642, TRUE=3,747
+table(is.na(gene_symbols))   # FALSE 19,642 / TRUE 3,747
 
 expr_tum_df <- as.data.frame(expr_tum)
 expr_tum_df$GeneSymbol <- gene_symbols
 
-# Drop unmapped genes
 expr_tum_df <- expr_tum_df[!is.na(expr_tum_df$GeneSymbol) &
                              expr_tum_df$GeneSymbol != "", ]
-dim(expr_tum_df)   # expect 19,642 x 546
+dim(expr_tum_df)   # 19,642 x 546
 
-# Collapse duplicate gene symbols: keep the highest-variance row per symbol
 gene_variance <- rowVars(as.matrix(expr_tum_df[, -ncol(expr_tum_df)]))
 expr_tum_df$variance <- gene_variance
 expr_tum_df <- expr_tum_df[order(expr_tum_df$GeneSymbol, -expr_tum_df$variance), ]
@@ -98,13 +101,13 @@ expr_tum_df$variance <- NULL
 rownames(expr_tum_df) <- expr_tum_df$GeneSymbol
 expr_tum_df$GeneSymbol <- NULL
 expr_tum_df <- as.matrix(expr_tum_df)
-dim(expr_tum_df)   # expect 19,616 x 545
+dim(expr_tum_df)   # 19,616 x 545
 
 saveRDS(expr_tum_df, "results1/expr_tumor_vst_genesymbol.rds")
 
-# DETERMINE ANALYTIC COHORT (n=541) + TRAIN/TEST SPLIT
-clinical_patient <- readRDS("results/clinical_patient.rds")   # raw input
-survival_patient  <- readRDS("results/survival_patient.rds")  # raw input
+# --- Analytic cohort (n = 541) and train/test split ---------------------------
+clinical_patient <- readRDS("results/clinical_patient.rds")
+survival_patient <- readRDS("results/survival_patient.rds")
 survival_patient$patient_id <- substr(survival_patient$sample, 1, 12)
 
 expr_patient_ids <- substr(colnames(expr_tum_df), 1, 12)
@@ -119,6 +122,9 @@ common_patients <- Reduce(
 )
 cat("Common patients across all datasets:", length(common_patients), "\n")
 stopifnot(length(common_patients) == 541)
+# Expression patients without survival data: TCGA-AJ-A3BH, TCGA-AP-A053,
+# TCGA-AX-A3FV, TCGA-D1-A0ZQ. Survival patients without expression data:
+# TCGA-AJ-A4ZG, TCGA-AP-A0LQ, TCGA-EY-A1GJ.
 
 set.seed(123)
 train_index    <- sample(1:length(common_patients), size = 0.75 * length(common_patients))
@@ -136,7 +142,7 @@ saveRDS(
 )
 cat("[SAVED] results1/analytic_cohort_train_test_split.rds\n\n")
 
-# RUN ESTIMATE (STROMAL / IMMUNE / ESTIMATE SCORES + TUMOR PURITY)
+# --- ESTIMATE scores (unsupervised; computed on all 545 tumours) --------------
 estimate_input <- data.frame(
   NAME        = rownames(expr_tum_df),
   Description = rownames(expr_tum_df),
@@ -151,9 +157,9 @@ write.table(
 )
 
 filterCommonGenes(
-  input.f = "estimate_input_tumor1.gct",
+  input.f  = "estimate_input_tumor1.gct",
   output.f = "estimate_tumor_filtered1.gct",
-  id = "GeneSymbol"
+  id       = "GeneSymbol"
 )
 
 estimateScore(
@@ -170,14 +176,13 @@ tum_est_df <- as.data.frame(t(tum_est_scores[, -c(1, 2)]))
 colnames(tum_est_df) <- tum_est_scores$NAME
 tum_est_df$sample <- rownames(tum_est_df)
 tum_est_df <- tum_est_df[-1, ]
-dim(tum_est_df)   # expect 545 x 5 (StromalScore, ImmuneScore, ESTIMATEScore, TumorPurity, sample)
+dim(tum_est_df)   # 545 x 5
 
 saveRDS(tum_est_df, "results1/tumor_estimate_scores.rds")
 
-# STROMAL GROUPING -- MEDIAN CUTOFF FROM TRAINING SET ONLY
-tum_est_df <- readRDS("results1/tumor_estimate_scores.rds")
-tum_est_df$sample <- gsub("\\.", "-", tum_est_df$sample)
-tum_est_df$patient_id <- substr(tum_est_df$sample, 1, 12)
+# --- Stromal groups: median from the training set only ------------------------
+tum_est_df$sample       <- gsub("\\.", "-", tum_est_df$sample)
+tum_est_df$patient_id   <- substr(tum_est_df$sample, 1, 12)
 tum_est_df$StromalScore <- as.numeric(tum_est_df$StromalScore)
 
 split <- readRDS("results1/analytic_cohort_train_test_split.rds")
@@ -187,20 +192,20 @@ median_stromal_train <- median(train_stromal_scores)
 cat("[CHECK] Training-set median StromalScore (n=", length(train_stromal_scores),
     "):", median_stromal_train, "\n")
 
+# The training median labels all 545 tumours; only training samples enter the DE test
 tum_est_df$stromal_group <- ifelse(
   tum_est_df$StromalScore >= median_stromal_train, "High", "Low"
 )
 table(tum_est_df$stromal_group)
 
-# Align ESTIMATE score table to expression matrix column order
 tum_est_df <- tum_est_df[match(colnames(expr_tum_df), tum_est_df$sample), ]
 stopifnot(all(colnames(expr_tum_df) == tum_est_df$sample))
 
 saveRDS(tum_est_df, "results1/tumor_estimate_scores_grouped.rds")
 
-# STROMAL HIGH vs LOW DIFFERENTIAL EXPRESSION (limma)
+# --- High vs Low stromal differential expression (limma, training set) --------
 train_sample_ids <- tum_est_df$sample[tum_est_df$patient_id %in% split$train_patients]
-train_cols        <- colnames(expr_tum_df) %in% train_sample_ids
+train_cols       <- colnames(expr_tum_df) %in% train_sample_ids
 
 expr_tum_train <- expr_tum_df[, train_cols]
 tum_est_train  <- tum_est_df[match(colnames(expr_tum_train), tum_est_df$sample), ]
@@ -218,20 +223,22 @@ fit2 <- contrasts.fit(fit, contrast_matrix)
 fit2 <- eBayes(fit2)
 
 stromal_deg <- topTable(fit2, adjust.method = "BH", number = Inf)
-dim(stromal_deg)   # expect 19,616 x 6 (same gene universe; test statistics
+dim(stromal_deg)   # 19,616 x 6
 saveRDS(stromal_deg, "results1/stromal_deg_full.rds")
 
 stromal_sig_deg <- stromal_deg %>%
   filter(adj.P.Val < 0.05, abs(logFC) > 1)
-dim(stromal_sig_deg)
+dim(stromal_sig_deg)   # 501 x 6
 saveRDS(stromal_sig_deg, "results1/stromal_sig_deg.rds")
 
-# EXPRESSION MATRIX FOR CANDIDATE STROMAL DEGs
+# --- Candidate-gene expression for the full 541-patient cohort ----------------
+# Genes were selected on training data only; here their expression is looked up
+# for all 541 patients so the next script can fit on train and apply to test.
 cohort_sample_ids <- tum_est_df$sample[tum_est_df$patient_id %in% split$common_patients]
 
 stromal_deg_expr <- expr_tum_df[rownames(expr_tum_df) %in% rownames(stromal_sig_deg), cohort_sample_ids]
 stromal_deg_expr <- as.data.frame(t(stromal_deg_expr))
 rownames(stromal_deg_expr) <- substr(rownames(stromal_deg_expr), 1, 12)
-dim(stromal_deg_expr)
+dim(stromal_deg_expr)   # 541 x 501
 
 saveRDS(stromal_deg_expr, "results1/stromal_deg_expr_matrix.rds")

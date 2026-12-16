@@ -1,34 +1,38 @@
-# 04_gsva_WL.R
+# ==============================================================================
+# 04_gsva.R
+# Purpose: Score the 50 MSigDB Hallmark pathways per patient with GSVA and test
+#          for differential pathway activity between High- and Low-risk groups.
+# Input:   results1/expr_tumor_vst_genesymbol.rds, results1/full_survival_with_risk.rds
+# Output:  results1/final_gsva_df.rds, results1/pathway_results.csv / .rds,
+#          plots1/ (barplot, violin plots, heatmap)
 #
-# GSVA of the 50 MSigDB Hallmark pathways and limma comparison of High vs Low risk groups.
-# Input: results1/expr_tumor_vst_genesymbol.rds, results1/full_survival_with_risk.rds  |  Output: results1/, plots1/
+# GSVA (Gaussian kernel) and limma are deterministic, so no seed is used.
+# ==============================================================================
 
 library(GSVA)
 library(msigdbr)
 library(limma)
 library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(ggpubr)
+library(pheatmap)
 
 dir.create("results1", showWarnings = FALSE, recursive = TRUE)
 dir.create("plots1", showWarnings = FALSE, recursive = TRUE)
 
-# COLOR PALETTE -- same muted blue/orange pair as 03a, applied consistently
-# so "risk group" means the same color across the entire figure set.
-col_low            <- "#3B6FB6"   # blue   -- low risk
-col_high           <- "#D73027"   # orange -- high risk
-col_diverging_mid  <- "white"   # neutral midpoint for gradient/heatmap ramps
-
-# LOAD FULL VST EXPRESSION MATRIX + RISK-SCORED SURVIVAL DATA
+# --- Load expression and risk data --------------------------------------------
 expr_tumor_gsva <- readRDS("results1/expr_tumor_vst_genesymbol.rds")
 survival_patient_gsva <- readRDS("results1/full_survival_with_risk.rds")
-dim(expr_tumor_gsva)          # expect 19,616 x 545
-dim(survival_patient_gsva)    # expect 541 x n (n includes risk_score, risk_group)
+dim(expr_tumor_gsva)          # 19,616 x 545
+dim(survival_patient_gsva)    # 541 patients
 
-# Match patient IDs (VST matrix columns are full TCGA barcodes; trim to 12-char ID)
+# VST matrix columns are full TCGA barcodes; trim to the 12-character patient ID
 colnames(expr_tumor_gsva) <- substr(colnames(expr_tumor_gsva), 1, 12)
 
-# SUBSET TO COMMON PATIENTS (VST matrix has 545; risk data has 541)
+# --- Keep the 541 patients with risk data -------------------------------------
 common_patients <- intersect(colnames(expr_tumor_gsva), survival_patient_gsva$patient_id)
-length(common_patients)   # expect 541
+length(common_patients)   # 541
 
 expr_tumor_gsva <- expr_tumor_gsva[, common_patients]
 
@@ -41,12 +45,12 @@ survival_patient_gsva <- survival_patient_gsva[
 
 stopifnot(all(colnames(expr_tumor_gsva) == survival_patient_gsva$patient_id))
 
-# LOAD HALLMARK GENE SETS (MSigDB, via msigdbr)
+# --- Hallmark gene sets (MSigDB) ----------------------------------------------
 hallmark_df <- msigdbr(species = "Homo sapiens", category = "H")
 hallmark_list <- split(hallmark_df$gene_symbol, hallmark_df$gs_name)
-length(hallmark_list)   # expect 50
+length(hallmark_list)   # 50
 
-# RUN GSVA (Gaussian kernel, current gsvaParam()/gsva() API)
+# --- GSVA (Gaussian kernel) ---------------------------------------------------
 gsva_param <- gsvaParam(
   exprData = expr_tumor_gsva,
   geneSets = hallmark_list,
@@ -54,9 +58,9 @@ gsva_param <- gsvaParam(
 )
 
 gsva_res <- gsva(gsva_param)
-dim(gsva_res)   # expect 50 x 541
+dim(gsva_res)   # 50 x 541
 
-# MERGE GSVA SCORES WITH RISK METADATA
+# --- Merge GSVA scores with risk data -----------------------------------------
 gsva_df <- as.data.frame(t(gsva_res))
 gsva_df$patient_id <- rownames(gsva_df)
 
@@ -64,16 +68,15 @@ meta_df <- survival_patient_gsva %>%
   dplyr::select(patient_id, risk_score, risk_group)
 
 final_gsva_df <- merge(meta_df, gsva_df, by = "patient_id")
-dim(final_gsva_df)   # expect 541 x 53 (patient_id + risk_score + risk_group + 50 pathways)
+dim(final_gsva_df)   # 541 x 53
 
 saveRDS(final_gsva_df, "results1/final_gsva_df.rds")
 
-# DIFFERENTIAL PATHWAY ACTIVITY (High vs Low risk, limma)
-final_gsva_df <- readRDS("results1/final_gsva_df.rds")
+# --- Differential pathway activity, High vs Low (limma) -----------------------
 group <- factor(final_gsva_df$risk_group, levels = c("Low", "High"))
 gsva_matrix <- t(as.matrix(final_gsva_df[, -(1:3)]))   # pathways x patients
 
-design <- model.matrix(~group)   # standard treatment-contrast design (intercept + groupHigh)
+design <- model.matrix(~group)
 
 fit <- lmFit(gsva_matrix, design)
 fit <- eBayes(fit)
@@ -83,17 +86,15 @@ pathway_results$Pathway <- rownames(pathway_results)
 pathway_results <- pathway_results %>% arrange(adj.P.Val)
 
 sig_pathways <- pathway_results %>% filter(adj.P.Val < 0.05)
-nrow(sig_pathways)
+nrow(sig_pathways)   # 32
 
 write.csv(pathway_results, "results1/pathway_results.csv", row.names = FALSE)
 saveRDS(pathway_results, "results1/pathway_results.rds")
 
-# VISUALIZATION -- full significant-pathway barplot
-col_low            <- "#3B6FB6"   # blue   -- low risk
-col_high           <- "#D73027"   # orange -- high risk
-col_diverging_mid  <- "white"   # neutral midpoint for gradient/heatmap ramps
-
-library(ggplot2)
+# --- Barplot of all significant pathways --------------------------------------
+col_low            <- "#3B6FB6"   # negative end of the logFC scale
+col_high           <- "#D73027"   # positive end of the logFC scale
+col_diverging_mid  <- "white"
 
 sig_pathways$Pathway_clean <- gsub("HALLMARK_", "", sig_pathways$Pathway)
 sig_pathways$Pathway_clean <- gsub("_", " ", sig_pathways$Pathway_clean)
@@ -116,13 +117,10 @@ dev.copy(png, filename = "plots1/GSVA BARPLOT (ALL SIGNIFICANT PATHWAYS).png",
          width = 7, height = 6, units = "in", res = 300)
 dev.off()
 
-# REPRESENTATIVE VIOLIN PLOTS (4 headline pathways)
-col_low            <- "#6BBFB0"   # blue   -- low risk
-col_high           <- "salmon"   # orange -- high risk
-col_diverging_mid  <- "white"   # neutral midpoint for gradient/heatmap ramps
-
-library(tidyr)
-library(ggpubr)
+# --- Violin plots of four representative pathways -----------------------------
+col_low            <- "#6BBFB0"   # Low risk
+col_high           <- "salmon"    # High risk
+col_diverging_mid  <- "white"
 
 panel_df <- final_gsva_df %>%
   dplyr::select(
@@ -160,15 +158,13 @@ dev.copy(png, filename = "plots1/GSVA Representative Pathways.png",
          width = 7, height = 6, units = "in", res = 300)
 dev.off()
 
-# TOP-PATHWAY HEATMAP (all significant pathways, patients ordered by risk)
-col_low            <- "#3B6FB6"   # blue   -- low risk
-col_high           <- "#D73027"   # orange -- high risk
-col_diverging_mid  <- "white"   # neutral midpoint for gradient/heatmap ramps
+# --- Heatmap of all significant pathways, patients ordered by risk ------------
+col_low            <- "#3B6FB6"   # negative end of the heatmap scale
+col_high           <- "#D73027"   # positive end of the heatmap scale
+col_diverging_mid  <- "white"
 
-col_risk_low  <- "#6BBFB0"   # seafoam -- RiskGroup annotation, low risk
-col_risk_high <- "salmon"    # RiskGroup annotation, high risk
-
-library(pheatmap)
+col_risk_low  <- "#6BBFB0"   # RiskGroup annotation, Low
+col_risk_high <- "salmon"    # RiskGroup annotation, High
 
 ordered_patients <- final_gsva_df %>% arrange(risk_group, risk_score)
 ordered_sample_ids <- ordered_patients$patient_id

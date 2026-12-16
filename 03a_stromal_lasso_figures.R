@@ -1,7 +1,14 @@
-# 03a_stromal_lasso_figures_WL.R
-#
-# Main figures for the signature: stromal score distribution, volcano, heatmaps, forest plots, LASSO path/CV, KM, AUROC, Cox forest plots, nomogram, calibration and DCA.
-# Input: results1/ (from 02, 03)  |  Output: plots1/
+# ==============================================================================
+# 03a_stromal_lasso_figures.R
+# Purpose: Figures for the signature derivation and survival evaluation:
+#          stromal score distribution, DEG volcano and heatmap, univariate Cox
+#          forest plot, LASSO path and cross-validation curve, signature
+#          coefficients and heatmap, risk-score and survival-status plots,
+#          Kaplan-Meier curves, time-dependent AUROC, multivariable Cox forest
+#          plots, nomogram, calibration and decision curve analysis.
+# Input:   results1/ (outputs of scripts 02 and 03)
+# Output:  plots1/ (PDF and 300-dpi PNG)
+# ==============================================================================
 
 library(dplyr)
 library(ggplot2)
@@ -12,39 +19,40 @@ library(survminer)
 library(glmnet)
 library(timeROC)
 library(rms)
+library(Hmisc)
 library(dcurves)
 library(broom)
 
 dir.create("plots1", showWarnings = FALSE, recursive = TRUE)
 
-# LOAD ALL REQUIRED INPUTS EXPLICITLY (from results1/)
-tum_est_df <- readRDS("results1/tumor_estimate_scores_grouped.rds")  # 545 x 7,
-stromal_deg <- readRDS("results1/stromal_deg_full.rds")      # 19,616 x 6
-stromal_sig_deg <- readRDS("results1/stromal_sig_deg.rds")   # 501 x 6
-expr_tum_df <- readRDS("results1/expr_tumor_vst_genesymbol.rds")    # 19,616 x 545
-stromal_deg_expr <- readRDS("results1/stromal_deg_expr_matrix.rds") # 541 x 501
+# --- Load inputs --------------------------------------------------------------
+tum_est_df <- readRDS("results1/tumor_estimate_scores_grouped.rds")  # stromal_group from training median
+stromal_deg <- readRDS("results1/stromal_deg_full.rds")
+stromal_sig_deg <- readRDS("results1/stromal_sig_deg.rds")
+expr_tum_df <- readRDS("results1/expr_tumor_vst_genesymbol.rds")
+stromal_deg_expr <- readRDS("results1/stromal_deg_expr_matrix.rds")
 
-uni_sig_genes <- readRDS("results1/univariate_significant_genes_train.rds")  # 32 x 6
-cvfit <- readRDS("results1/cvfit.rds")                                  # LASSO cv.glmnet fit
-lasso_coef_df <- readRDS("results1/lasso_coefficients_dataframe.rds")   # 9 x 2
-cutoff <- readRDS("results1/risk_score_cutoff.rds")                     # single number
+uni_sig_genes <- readRDS("results1/univariate_significant_genes_train.rds")
+cvfit <- readRDS("results1/cvfit.rds")
+lasso_coef_df <- readRDS("results1/lasso_coefficients_dataframe.rds")
+cutoff <- readRDS("results1/risk_score_cutoff.rds")
 
-train_survival <- readRDS("results1/train_survival_with_risk.rds")     # 405 x n
-test_survival <- readRDS("results1/test_survival_with_risk.rds")       # 136 x n
-survival_patient <- readRDS("results1/full_survival_with_risk.rds")    # 541 x n, full cohort
+train_survival <- readRDS("results1/train_survival_with_risk.rds")
+test_survival <- readRDS("results1/test_survival_with_risk.rds")
+survival_patient <- readRDS("results1/full_survival_with_risk.rds")
 
 roc_train <- readRDS("results1/roc_train.rds")
 roc_test <- readRDS("results1/roc_test.rds")
 roc_full <- readRDS("results1/roc_full.rds")
 
-multi_data      <- readRDS("results1/multi_data.rds")            # 530 x 15 (subtype-complete subset) -- Figure 4A/4B/4C
-multi_data_base <- readRDS("results1/multi_data_base_n539.rds")  # 539 x 14 (age+stage-complete, no subtype filter) -- Figure 5A/5B/5C
-multi_cox <- readRDS("results1/multivariable_cox.rds")  # final multivariable Cox model
+multi_data      <- readRDS("results1/multi_data.rds")            # 530 (subtype-complete)
+multi_data_base <- readRDS("results1/multi_data_base_n539.rds")  # 539 (age and stage complete)
+multi_cox <- readRDS("results1/multivariable_cox.rds")
 
 n_sig_genes <- nrow(lasso_coef_df)
 cat("[CHECK] Final signature gene count:", n_sig_genes, "\n")   # expect 9
 
-# STROMAL SCORE DISTRIBUTION
+# --- Stromal score distribution -----------------------------------------------
 group_counts <- table(tum_est_df$stromal_group)
 
 tum_est_df$stromal_group_label <- factor(
@@ -74,7 +82,7 @@ p_stromal_dist
 ggsave("plots1/STROMAL SCORE DISTRIBUTION.pdf", p_stromal_dist, width = 6, height = 5, units = "in")
 ggsave("plots1/STROMAL SCORE DISTRIBUTION.png", p_stromal_dist, width = 6, height = 5, units = "in", dpi = 300)
 
-# VOLCANO PLOT OF STROMAL DEGs
+# --- Volcano plot of stromal DEGs (Figure 2A) ---------------------------------
 stromal_deg$significance <- "Not Significant"
 stromal_deg$significance[stromal_deg$adj.P.Val < 0.05 & stromal_deg$logFC > 1] <- "Upregulated"
 stromal_deg$significance[stromal_deg$adj.P.Val < 0.05 & stromal_deg$logFC < -1] <- "Downregulated"
@@ -93,15 +101,13 @@ p_volcano_deg
 ggsave("plots1/Stromal-Associated Differentially Expressed Genes.pdf", p_volcano_deg, width = 6, height = 5, units = "in")
 ggsave("plots1/Stromal-Associated Differentially Expressed Genes.png", p_volcano_deg, width = 6, height = 5, units = "in", dpi = 300)
 
-# TOP STROMAL DEG HEATMAP (top 15 up + top 15 down)
+# --- Heatmap of top stromal DEGs (15 up, 15 down) -----------------------------
 top_up <- stromal_sig_deg %>% filter(logFC > 1) %>% arrange(adj.P.Val) %>% head(15)
 top_down <- stromal_sig_deg %>% filter(logFC < -1) %>% arrange(adj.P.Val) %>% head(15)
 top_genes <- rbind(top_up, top_down)
-dim(top_genes)
 
 heatmap_matrix <- expr_tum_df[rownames(expr_tum_df) %in% rownames(top_genes), ]
 heatmap_matrix <- heatmap_matrix[rownames(top_genes), ]
-dim(heatmap_matrix)
 
 heatmap_patient <- substr(colnames(heatmap_matrix), 1, 12)
 match_idx <- match(heatmap_patient, tum_est_df$patient_id)
@@ -134,7 +140,7 @@ png("plots1/Top Stromal-Associated Differentially Expressed Genes.png", width = 
 grid::grid.draw(hm$gtable)
 dev.off()
 
-# FOREST PLOT -- TOP PROGNOSTIC STROMAL GENES (post univariate Cox)
+# --- Forest plot: top prognostic genes after univariate Cox -------------------
 top_risk <- uni_sig_genes %>% filter(HR > 1) %>% arrange(p.value) %>% head(7)
 top_protective <- uni_sig_genes %>% filter(HR < 1) %>% arrange(p.value) %>% head(8)
 forest_df <- rbind(top_risk, top_protective)
@@ -156,7 +162,7 @@ p_forest_unicox
 ggsave("plots1/Top Prognostic Stromal-Associated Genes after uni cox.pdf", p_forest_unicox, width = 6, height = 6, units = "in")
 ggsave("plots1/Top Prognostic Stromal-Associated Genes after uni cox.png", p_forest_unicox, width = 6, height = 6, units = "in", dpi = 300)
 
-# LASSO COEFFICIENT PATH
+# --- LASSO coefficient path (Figure 2C) ---------------------------------------
 plot(cvfit$glmnet.fit, xvar = "lambda", label = FALSE, lwd = 1)
 abline(v = -log(cvfit$lambda.min), col = "red", lty = 2, lwd = 2)
 abline(v = -log(cvfit$lambda.1se), col = "blue", lty = 2, lwd = 2)
@@ -167,21 +173,17 @@ dev.off()
 dev.copy(png, filename = "plots1/LASSO Coefficient Path.png", width = 6, height = 5, units = "in", res = 300)
 dev.off()
 
-# CROSS-VALIDATION CURVE
-library(glmnet)
-
-# PDF version
+# --- Cross-validation curve (Figure 2B) ---------------------------------------
 pdf("plots1/Cross Validation Curve lasso.pdf", width = 7, height = 5.5)
-par(mar = c(5, 5, 4, 6) + 0.1)  # extra room on the right (6th value) for the legend
+par(mar = c(5, 5, 4, 6) + 0.1)  # extra room on the right for the legend
 plot(cvfit)
 abline(v = -log(cvfit$lambda.min), col = "red", lty = 2, lwd = 2)
 abline(v = -log(cvfit$lambda.1se), col = "blue", lty = 2, lwd = 2)
 legend("bottomright", legend = c("lambda.min", "lambda.1se"),
        col = c("red", "blue"), lty = 2, lwd = 2, cex = 0.7,
-       bty = "n", xpd = TRUE)  # xpd=TRUE lets legend sit outside the plot box if needed
+       bty = "n", xpd = TRUE)
 dev.off()
 
-# PNG version
 png("plots1/Cross Validation Curve lasso.png", width = 7, height = 5.5, units = "in", res = 300)
 par(mar = c(5, 5, 4, 6) + 0.1)
 plot(cvfit)
@@ -192,7 +194,7 @@ legend("bottomright", legend = c("lambda.min", "lambda.1se"),
        bty = "n", xpd = TRUE)
 dev.off()
 
-# FINAL SIGNATURE BARPLOT (coefficients)
+# --- Final signature coefficients (Figure 2D) ---------------------------------
 p_sig_barplot <- ggplot(lasso_coef_df, aes(x = reorder(Gene, Coefficient), y = Coefficient,
                                            fill = ifelse(Coefficient > 0, "Risk-associated", "Protective"))) +
   geom_bar(stat = "identity", width = 0.7) +
@@ -212,7 +214,7 @@ p_sig_barplot
 ggsave("plots1/lasso gene Prognostic Signature.pdf", p_sig_barplot, width = 8, height = 6, units = "in")
 ggsave("plots1/lasso gene Prognostic Signature.png", p_sig_barplot, width = 7, height = 6, units = "in", dpi = 300)
 
-# KM CURVES (TRAIN / TEST / FULL) -- publication-styled versions
+# --- Kaplan-Meier curves: train, test, full (Figure 3C-E) ---------------------
 km_theme <- theme_classic(base_size = 13)
 
 fit_train <- survfit(Surv(OS.time, OS) ~ risk_group, data = train_survival)
@@ -254,7 +256,7 @@ ggsurvplot(
 dev.copy(pdf, "plots1/Full KM.pdf", width = 6, height = 5); dev.off()
 dev.copy(png, filename = "plots1/Full KM.png", width = 6, height = 5, units = "in", res = 300); dev.off()
 
-# TIME-DEPENDENT AUROC (FULL / TEST / TRAIN)
+# --- Time-dependent AUROC: full, test, train (Figure 3F-H) --------------------
 plot(roc_full, time = 365, col = "#E64B35", lwd = 2, title = FALSE)
 plot(roc_full, time = 1095, col = "#4DBBD5", lwd = 2, add = TRUE)
 plot(roc_full, time = 1825, col = "#00A020", lwd = 2, add = TRUE)
@@ -291,7 +293,7 @@ legend("bottomright", legend = c(
 dev.copy(pdf, "plots1/Train AUROC.pdf", width = 6, height = 5); dev.off()
 dev.copy(png, filename = "plots1/Train AUROC.png", width = 6, height = 5, units = "in", res = 300); dev.off()
 
-# RISK SCORE DISTRIBUTION (full cohort, ordered)
+# --- Risk score distribution (Figure 3A) --------------------------------------
 risk_order <- survival_patient[order(survival_patient$risk_score), ]
 risk_order$Index <- 1:nrow(risk_order)
 
@@ -309,7 +311,7 @@ abline(v = sum(risk_order$risk_group == "Low"), lty = 3, lwd = 1.2, col = "grey5
 dev.copy(pdf, "plots1/Risk Score Distr.pdf", width = 6, height = 5); dev.off()
 dev.copy(png, filename = "plots1/Risk Score Distr.png", width = 6, height = 5, units = "in", res = 300); dev.off()
 
-# SURVIVAL STATUS DISTRIBUTION
+# --- Survival status distribution (Figure 3B) ---------------------------------
 plot(
   risk_order$Index, risk_order$OS.time,
   col = ifelse(risk_order$OS == 1, "salmon", "#6BBFB0"),
@@ -321,7 +323,7 @@ legend("topright", legend = c("Alive", "Dead"), col = c("#6BBFB0", "salmon"), pc
 dev.copy(pdf, "plots1/survival status.pdf", width = 6, height = 5); dev.off()
 dev.copy(png, filename = "plots1/survival status.png", width = 6, height = 5, units = "in", res = 300); dev.off()
 
-# HEATMAP OF FINAL SIGNATURE
+# --- Heatmap of the final signature -------------------------------------------
 rownames(stromal_deg_expr) <- substr(rownames(stromal_deg_expr), 1, 12)
 
 risk_order2 <- survival_patient %>% arrange(risk_group, risk_score)
@@ -351,7 +353,7 @@ png("plots1/heatmap of prognostic signature.png", width = 10, height = 7, units 
 grid::grid.draw(hm2$gtable)
 dev.off()
 
-# UNIVARIATE COX (risk_score, age, stage_group)
+# --- Univariate Cox: risk score, age, stage (n = 530) -------------------------
 variables <- c("risk_score", "age", "stage_group")
 
 uni_clinical <- list()
@@ -390,9 +392,9 @@ p_unicox_4a
 ggsave("plots1/unicox after lasso.pdf", p_unicox_4a, width = 6, height = 5, units = "in")
 ggsave("plots1/unicox after lasso.png", p_unicox_4a, width = 6, height = 5, units = "in", dpi = 300)
 
-# MULTIVARIABLE COX -- AGE + STAGE (n=530, subtype-complete subset)
+# --- Multivariable Cox: age + stage (Figure 4A, n = 530) ----------------------
 cox_models <- readRDS("results1/subtype_nested_cox_models.rds")
-multi_cox_A <- cox_models$model2   # age + stage only
+multi_cox_A <- cox_models$model2
 
 summary_A <- summary(multi_cox_A)
 raw_terms_A <- rownames(summary_A$coefficients)
@@ -430,8 +432,8 @@ p_multicox_4A
 ggsave("plots1/multicox age+stage.pdf", p_multicox_4A, width = 7, height = 5.5, units = "in")
 ggsave("plots1/multicox age+stage.png", p_multicox_4A, width = 7, height = 5.5, units = "in", dpi = 300)
 
-# MULTIVARIABLE COX -- AGE + STAGE + SUBTYPE (n=530, same subset)
-multi_cox_B <- cox_models$model3   # risk_score + age + stage + subtype, n=530
+# --- Multivariable Cox: age + stage + subtype (Figure 4B, n = 530) ------------
+multi_cox_B <- cox_models$model3
 summary_B <- summary(multi_cox_B)
 raw_terms_B <- rownames(summary_B$coefficients)
 
@@ -461,7 +463,7 @@ ggsave("plots1/multicox subtype-adjusted.png", p_multicox_4B, width = 7, height 
 summary_A
 summary_B
 
-# RISK SCORE BY CLINICAL STAGE
+# --- Risk score by clinical stage ---------------------------------------------
 set.seed(123)
 
 p_stage_4c <- ggplot(multi_data, aes(x = stage_group, y = risk_score, fill = stage_group)) +
@@ -481,18 +483,9 @@ p_stage_4c
 ggsave("plots1/risk score distr by stage.pdf", p_stage_4c, width = 6, height = 5, units = "in")
 ggsave("plots1/risk score distr by stage.png", p_stage_4c, width = 6, height = 5, units = "in", dpi = 300)
 
-# NOMOGRAM
-# NOTE: deliberately built on risk_score + age + stage_group only (NOT the
-# subtype-adjusted model from Figure 4B). A nomogram is a practical clinical
-# tool meant to be usable with routinely available inputs -- molecular
-# subtyping isn't always available at the point of care, so keeping the
-# simpler 3-variable version here is an intentional design choice, not an
-# oversight. The subtype-adjusted result belongs in the Results/Table text
-# (Figure 4B) as the evidence that risk_score's prognostic value holds
-# beyond subtype; the nomogram is the deployable tool built from what's
-# realistically available.
-library(Hmisc)
-
+# --- Nomogram (Figure 5D) -----------------------------------------------------
+# Built on risk score, age and stage only (n = 539), so it can be used with
+# routinely available inputs; molecular subtype is not included.
 label(multi_data_base$risk_score)  <- "Risk Score"
 label(multi_data_base$age)         <- "Age"
 label(multi_data_base$stage_group) <- "Stage Group"
@@ -529,7 +522,7 @@ plot(nom, xfrac = 0.28, cex.axis = 0.7, cex.var = 1.0, col.grid = grey(0.9), lmg
 title(main = "Nomogram for Predicting Overall Survival", font.main = 1, cex.main = 1)
 dev.off()
 
-# CALIBRATION (1-/3-/5-YEAR)
+# --- Calibration at 1, 3 and 5 years (Figure 5A-C) ----------------------------
 set.seed(123)
 cox_rms_1yr <- cph(Surv(OS.time, OS) ~ risk_score + age + stage_group, data = multi_data_base,
                    x = TRUE, y = TRUE, surv = TRUE, time.inc = 365)
@@ -557,7 +550,7 @@ plot(cal5, xlab = "Predicted 5-year Survival", ylab = "Observed 5-year Survival"
 dev.copy(pdf, "plots1/cal5.pdf", width = 6, height = 5); dev.off()
 dev.copy(png, filename = "plots1/cal5.png", width = 6, height = 5, units = "in", res = 300); dev.off()
 
-# DECISION CURVE ANALYSIS
+# --- Decision curve analysis, 5 years (Figure 5E) -----------------------------
 cox_dca <- coxph(Surv(OS.time, OS) ~ risk_score + age + stage_group, data = multi_data_base, x = TRUE)
 
 multi_data_dca <- broom::augment(
@@ -582,6 +575,4 @@ png("plots1/DCA.png", width = 6, height = 5, units = "in", res = 300)
 plot(dca_model, smooth = TRUE, linewidth = 1.5)
 dev.off()
 
-# Reset the global datadist option set above (Figure 5A), so it doesn't leak
-# into any later interactive session or script run after this one.
 options(datadist = NULL)

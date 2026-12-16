@@ -1,1289 +1,623 @@
-# 06_scRNA_WL.R
+# ==============================================================================
+# 06_scRNA.R
+# Purpose: Single-cell analysis of five primary endometrial tumours (GSE173682,
+#          GSM5276933-GSM5276937): QC, SCTransform, Harmony, doublet removal,
+#          clustering, annotation, and patient-level expression of the nine
+#          signature genes by cell group.
 #
-# Single-cell validation (GSE173682): QC, SCTransform, clustering, annotation, module scores of the signature and patient-level pseudobulk tests.
-# Input: raw GEO files in GSE173682_raw/ (GSE173682_RAW.tar)  |  Output: results/, results1/, plots1/scRNA/
+# Risk genes:       TIMP3, PTGIS
+# Protective genes: IHH, PPP1R16B, CTSW, ZNF683, DIO2, SPN, GZMK
+#
+# Input:   GSE173682_raw/GSE173682_RAW.tar (GEO supplementary file, downloaded manually)
+# Output:  results/   (Seurat objects, clustering, QC and marker tables)
+#          results1/  (signature-gene tables)
+#          plots1/scRNA/ (figures: 300-dpi PNG + PDF)
+# Cell counts: 29,521 after QC; 26,955 after doublet removal.
+# Run interactively from the project folder (the working directory).
+# ==============================================================================
 
-if (!requireNamespace("BiocManager", quietly = TRUE))
-  install.packages("BiocManager")
+# --- 1. Setup -----------------------------------------------------------------
+if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
 
-if (!requireNamespace("Seurat", quietly = TRUE)) install.packages("Seurat")
-if (!requireNamespace("glmGamPoi", quietly = TRUE)) {
-  BiocManager::install("glmGamPoi", update = FALSE, ask = FALSE)
-}
-if (!requireNamespace("R.utils", quietly = TRUE)) install.packages("R.utils")
-if (!requireNamespace("future", quietly = TRUE)) install.packages("future")
-if (!requireNamespace("dplyr", quietly = TRUE)) install.packages("dplyr")
-if (!requireNamespace("ggplot2", quietly = TRUE)) install.packages("ggplot2")
+for (p in c("Seurat", "R.utils", "future", "dplyr", "ggplot2", "harmony",
+            "patchwork", "png", "Matrix"))
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+for (p in c("glmGamPoi", "scDblFinder", "SingleCellExperiment"))
+  if (!requireNamespace(p, quietly = TRUE)) BiocManager::install(p, update = FALSE, ask = FALSE)
 
-library(Seurat)
-library(R.utils)
-library(glmGamPoi)
-library(future)
-library(dplyr)
-library(ggplot2)
+suppressPackageStartupMessages({
+  library(Seurat); library(R.utils); library(glmGamPoi); library(future)
+  library(dplyr); library(ggplot2); library(harmony); library(grid); library(png)
+  library(scDblFinder); library(SingleCellExperiment)
+})
 
-options(future.globals.maxSize = 3000 * 1024^2)
+options(future.globals.maxSize = 3000 * 1024^2, width = 150)
 plan("sequential")
-
 set.seed(123)
 
-dir.create("results1", showWarnings = FALSE, recursive = TRUE)
+dir.create("results",      showWarnings = FALSE, recursive = TRUE)
+dir.create("results1",     showWarnings = FALSE, recursive = TRUE)
 dir.create("plots1/scRNA", showWarnings = FALSE, recursive = TRUE)
 
-# Project root: run this script from the project root directory
-BASE_DIR <- "."
-
-# EXTRACT AND PREPARE RAW GEO FILES
-# DATA ACQUISITION: raw 10X files (barcodes/features/matrix per sample) for
-# GSE173682 downloaded from GEO
-# as GSE173682_RAW.tar before running this script.
-getwd()
-setwd(BASE_DIR)
-untar(file.path(BASE_DIR, "GSE173682_raw/GSE173682_RAW.tar"),
-      exdir = file.path(BASE_DIR, "GSE173682_raw"))
-list.files(file.path(BASE_DIR, "GSE173682_raw"))
-
-files <- list.files(file.path(BASE_DIR, "GSE173682_raw"), full.names = TRUE)
-rna_files <- files[grepl("matrix|features|barcodes", files)]
-
-sapply(rna_files, gunzip, overwrite = TRUE)
-list.files(file.path(BASE_DIR, "GSE173682_raw"))
-
-# ORGANIZE FILES INTO SAMPLE-WISE DIRECTORIES
-base_dir <- file.path(BASE_DIR, "GSE173682_raw")
-files <- list.files(base_dir, full.names = TRUE)
-
-# Extract sample IDs (GSM numbers)
-sample_ids <- unique(sub("_(barcodes|features|matrix).*", "", basename(files)))
-
-for (sid in sample_ids) {
-  
-  sample_dir <- file.path(base_dir, sid)
-  dir.create(sample_dir, showWarnings = FALSE)
-  
-  sample_files <- files[grepl(sid, files) & grepl("matrix|features|barcodes", files)]
-  
-  file.rename(sample_files,
-              file.path(sample_dir, basename(sample_files)))
+# Save a ggplot as PNG (300 dpi) and PDF; an error is reported without stopping the script
+save_plot <- function(p, file, w, h) {
+  tryCatch({
+    stem <- sub("\\.png$", "", file)
+    ggsave(file.path("plots1/scRNA", paste0(stem, ".png")), p, width = w, height = h,
+           dpi = 300, bg = "white")
+    ggsave(file.path("plots1/scRNA", paste0(stem, ".pdf")), p, width = w, height = h,
+           bg = "white")
+    cat("Saved:", stem, "(png + pdf)\n")
+  }, error = function(e) cat("Plot not saved:", file, "-", conditionMessage(e), "\n"))
 }
 
-list.files(base_dir)
-list.files(file.path(base_dir, "GSM5276933"))
+keep_ids <- paste0("GSM52769", 33:37)                         # five primary tumours
+pid      <- setNames(paste0("P", 1:5), keep_ids)              # patient labels
+base_dir <- "GSE173682_raw"
 
-# STANDARDIZE FILE NAMES FOR 10X FORMAT
-sample_dirs <- list.dirs(base_dir, full.names = TRUE, recursive = FALSE)
+# --- 2. Extract and organise the raw GEO files (10X format) -------------------
+# Skipped automatically when the sample folders are already prepared.
+needed <- as.vector(outer(file.path(base_dir, keep_ids),
+                          c("matrix.mtx", "features.tsv", "barcodes.tsv"), file.path))
 
-for (dir in sample_dirs) {
+if (!all(file.exists(needed))) {
+  untar(file.path(base_dir, "GSE173682_RAW.tar"), exdir = base_dir)
+  gz <- list.files(base_dir, pattern = "\\.gz$", full.names = TRUE)
+  invisible(sapply(gz, gunzip, overwrite = TRUE))
   
-  files <- list.files(dir, full.names = TRUE)
+  # one folder per sample (GSM number)
+  files <- list.files(base_dir, full.names = TRUE)
+  files <- files[!dir.exists(files) & grepl("barcodes|features|matrix", basename(files))]
+  sample_ids <- unique(sub("_(barcodes|features|matrix).*", "", basename(files)))
+  for (sid in sample_ids) {
+    sample_dir <- file.path(base_dir, sid)
+    dir.create(sample_dir, showWarnings = FALSE)
+    sample_files <- files[grepl(sid, basename(files))]
+    file.rename(sample_files, file.path(sample_dir, basename(sample_files)))
+  }
   
-  file.rename(files[grepl("barcodes", files)],
-              file.path(dir, "barcodes.tsv"))
-  
-  file.rename(files[grepl("features", files)],
-              file.path(dir, "features.tsv"))
-  
-  file.rename(files[grepl("matrix", files)],
-              file.path(dir, "matrix.mtx"))
+  # standard 10X file names
+  for (dir in list.dirs(base_dir, full.names = TRUE, recursive = FALSE)) {
+    fl <- list.files(dir, full.names = TRUE)
+    file.rename(fl[grepl("barcodes", fl)], file.path(dir, "barcodes.tsv"))
+    file.rename(fl[grepl("features", fl)], file.path(dir, "features.tsv"))
+    file.rename(fl[grepl("matrix",   fl)], file.path(dir, "matrix.mtx"))
+  }
 }
+stopifnot(all(file.exists(needed)))
 list.files(file.path(base_dir, "GSM5276933"))
 
-# LOAD DATA INTO SEURAT OBJECTS (PER SAMPLE)
-sample_dirs <- list.dirs(base_dir, full.names = TRUE, recursive = FALSE)
-
+# --- 3. Load the five primary samples and merge -------------------------------
 seurat_list <- list()
-
-for (dir in sample_dirs) {
-  
-  sample_name <- basename(dir)
-  
-  matrix <- ReadMtx(
-    mtx = file.path(dir, "matrix.mtx"),
-    features = file.path(dir, "features.tsv"),
-    cells = file.path(dir, "barcodes.tsv")
-  )
-  
-  seurat_obj <- CreateSeuratObject(
-    counts = matrix,
-    project = sample_name,
-    min.cells = 3,
-    min.features = 200
-  )
-  
-  seurat_obj$sample <- sample_name   # patient/GSM identifier -- used later
-  
-  seurat_list[[sample_name]] <- seurat_obj
-}
-length(seurat_list)
-seurat_list[[1]]
-
-# MERGE ALL SAMPLES INTO A SINGLE OBJECT
-GSE173682_combined <- merge(
-  x = seurat_list[[1]],
-  y = seurat_list[-1],
-  add.cell.ids = names(seurat_list),
-  project = "GSE173682_combined"
-)
-# SANITY CHECKS
-GSE173682_combined
-table(GSE173682_combined$sample)
-head(colnames(GSE173682_combined))
-
-# QUALITY CONTROL METRICS
-GSE173682_combined[["percent.mt"]] <- PercentageFeatureSet(
-  GSE173682_combined,  pattern = "^MT-")
-head(GSE173682_combined@meta.data)
-
-VlnPlot(
-  GSE173682_combined,
-  features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
-  ncol = 3,
-  pt.size = 0.05
-) &
-  theme_classic(base_size = 13)
-
-dev.copy(pdf, "plots1/scRNA/07_QC_metrics_violin.pdf", width = 10, height = 4)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/07_QC_metrics_violin.png",
-         width = 10, height = 4, units = "in", res = 300)
-dev.off()
-
-# QUALITY CONTROL FILTERING
-GSE173682_filtered <- subset(
-  GSE173682_combined,
-  subset =
-    nFeature_RNA > 300 &
-    nFeature_RNA < 7000 &
-    percent.mt < 12
-)
-
-GSE173682_filtered
-table(GSE173682_filtered$sample)
-
-# NORMALIZATION (SCTransform)
-GSE173682_filtered <- SCTransform(
-  GSE173682_filtered,
-  vars.to.regress = "percent.mt",
-  verbose = TRUE
-)
-
-# PCA
-GSE173682_filtered <- RunPCA(GSE173682_filtered, verbose = FALSE)
-GSE173682_filtered[["pca"]]
-saveRDS(GSE173682_filtered, file = "results/GSE173682_postSCT_PCA.rds")
-GSE173682_filtered <- readRDS("results/GSE173682_postSCT_PCA.rds")
-
-pdf("plots1/scRNA/ElbowPlot.pdf", width = 6, height = 4)
-
-ElbowPlot(GSE173682_filtered)
-
-dev.off()
-
-ElbowPlot(GSE173682_filtered)
-dev.copy(png, filename = "plots1/scRNA/ElbowPlot.png",
-         width = 6, height = 4, units = "in", res = 300)
-dev.off()
-
-# Elbow plot indicated that the first 15 principal components
-# captured the majority of biologically meaningful variation
-# and were retained for downstream analyses.
-DimPlot(
-  GSE173682_filtered,
-  reduction = "pca",
-  group.by = "sample"
-)
-dev.copy(pdf, "plots1/scRNA/10_PCA_by_sample.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/10_PCA_by_sample.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# FIND NEIGHBORS (BUILD CELL SIMILARITY GRAPH)
-GSE173682_neighbors <- FindNeighbors(
-  GSE173682_filtered,
-  dims = 1:15
-)
-saveRDS(GSE173682_neighbors, file = "results/GSE173682_neighbors.rds",
-        compress = FALSE)
-
-# CLUSTERING (IDENTIFY CELL POPULATIONS)
-GSE173682_neighbors <- readRDS("results/GSE173682_neighbors.rds")
-GSE173682_clustered <- FindClusters(
-  GSE173682_neighbors,
-  resolution = 0.5
-)
-# Shows how many cells per cluster
-table(GSE173682_clustered$seurat_clusters)
-cat(
-  "Number of clusters:",
-  length(unique(Idents(GSE173682_clustered))),
-  "\n"
-)
-saveRDS(GSE173682_clustered, file = "results/GSE173682_clustered.rds", compress = FALSE)
-
-DimPlot(
-  GSE173682_clustered,
-  label = TRUE,
-  repel = TRUE
-)
-dev.copy(pdf, "plots1/scRNA/12_Clusters_labeled.pdf", width = 7, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/12_Clusters_labeled.png",
-         width = 7, height = 6, units = "in", res = 300)
-dev.off()
-
-# UMAP (2D VISUALIZATION OF CELL CLUSTERS)
-GSE173682_clustered <- readRDS("results/GSE173682_clustered.rds")
-
-GSE173682_umap <- RunUMAP(
-  GSE173682_clustered,
-  dims = 1:15
-)
-
-# Plot clusters with labels
-DimPlot(
-  GSE173682_umap,
-  label = TRUE,
-  repel = TRUE,
-  raster = FALSE
-) +
-  NoLegend() +
-  theme_classic(base_size = 13)
-
-dev.copy(pdf, "plots1/scRNA/13_UMAP_labeled.pdf", width = 7, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/13_UMAP_labeled.png",
-         width = 7, height = 6, units = "in", res = 300)
-dev.off()
-
-DimPlot(
-  GSE173682_umap,
-  group.by="sample"
-)
-dev.copy(pdf, "plots1/scRNA/13_UMAP_by_sample.pdf", width = 7, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/13_UMAP_by_sample.png",
-         width = 7, height = 6, units = "in", res = 300)
-dev.off()
-
-table(Idents(GSE173682_umap))
-
-saveRDS(GSE173682_umap, file = "results/GSE173682_umap.rds", compress = FALSE)
-
-GSE173682_umap <- readRDS("results/GSE173682_umap.rds")
-
-# FIND MARKER GENES (IDENTIFY CLUSTER-SPECIFIC GENES)
-
-# PREP SCT FOR MARKER ANALYSIS
-GSE173682_prepped <- PrepSCTFindMarkers(GSE173682_umap)
-saveRDS(GSE173682_prepped, file = "results/GSE173682_prepped.rds",
-        compress = FALSE)
-
-# FIND CLUSTER MARKERS
-GSE173682_prepped <- readRDS("results/GSE173682_prepped.rds")
-
-GSE173682_markers <- FindAllMarkers(
-  GSE173682_prepped,
-  only.pos = TRUE,        # only positive markers
-  min.pct = 0.25,         # gene expressed in >=25% cells
-  logfc.threshold = 0.25, # minimum log fold change
-  test.use = "wilcox"
-)
-
-cat(
-  "Number of marker genes:",
-  nrow(GSE173682_markers),
-  "\n"
-)
-
-cat(
-  "Clusters:",
-  length(unique(GSE173682_markers$cluster)),
-  "\n"
-)
-
-saveRDS(GSE173682_markers, file = "results/GSE173682_markers.rds", compress = FALSE)
-
-# TOP MARKERS
-GSE173682_markers <- readRDS("results/GSE173682_markers.rds")
-top10_markers <- GSE173682_markers %>%
-  group_by(cluster) %>%
-  slice_max(n = 10, order_by = avg_log2FC)
-
-head(top10_markers)
-
-top5_all_clusters <- GSE173682_markers %>%
-  group_by(cluster) %>%
-  filter(
-    pct.1 > 0.3 &
-      pct.2 < 0.1
-  ) %>%
-  slice_max(
-    n=5,
-    order_by=avg_log2FC
-  )
-
-print(
-  top5_all_clusters,
-  n=150
-)
-
-write.csv(
-  top10_markers,
-  "results/top10_cluster_markers.csv",
-  row.names = FALSE
-)
-
-write.csv(
-  top5_all_clusters,
-  "results/top5_specific_markers.csv",
-  row.names = FALSE
-)
-
-top_marker <- GSE173682_markers %>%
-  group_by(cluster) %>%
-  slice_max(avg_log2FC, n = 1)
-
-for(i in seq(1, length(top_marker$gene), by = 4)){
-  
-  p <- FeaturePlot(
-    GSE173682_umap,
-    features = top_marker$gene[i:min(i+3, length(top_marker$gene))]
-  )
-  
-  ggsave(
-    filename = paste0("plots1/scRNA/FeaturePlot_", i, ".pdf"),
-    plot = p,
-    width = 10,
-    height = 8
-  )
-  ggsave(
-    filename = paste0("plots1/scRNA/FeaturePlot_", i, ".png"),
-    plot = p,
-    width = 10,
-    height = 8,
-    dpi = 300
-  )
+for (id in keep_ids) {
+  d <- file.path(base_dir, id)
+  counts <- ReadMtx(mtx      = file.path(d, "matrix.mtx"),
+                    features = file.path(d, "features.tsv"),
+                    cells    = file.path(d, "barcodes.tsv"))
+  obj <- CreateSeuratObject(counts = counts, project = id,
+                            min.cells = 3, min.features = 200)
+  obj$sample <- id                       # patient/GSM identifier, used throughout
+  seurat_list[[id]] <- obj
 }
 
-# DOTPLOT
-DotPlot(
-  GSE173682_umap,
-  features = unique(top5_all_clusters$gene)
-) +
-  
-  RotatedAxis() +
-  
-  theme_classic(base_size = 13) +
-  
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      hjust = 1,
-      vjust = 0.5,
-      size = 6,
-      face = "bold"
-    ),
-    
-    axis.text.y = element_text(
-      size = 10),
-    
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  ) +
-  
-  ggtitle("Top Marker Genes across Annotated Cell Clusters")
-
-dev.copy(pdf, "plots1/scRNA/17_DotPlot_top_markers.pdf", width = 10, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/17_DotPlot_top_markers.png",
-         width = 10, height = 6, units = "in", res = 300)
-dev.off()
-
-FeaturePlot(
-  GSE173682_umap,
-  features = c(
-    "EPCAM",   # tumor epithelial
-    "CD3D",    # T cells
-    "CD8A",    # CD8 T cells
-    "CD68",    # macrophages
-    "COL1A1",  # fibroblasts
-    "VWF",     # endothelial
-    "MS4A1",   # B cells
-    "JCHAIN"   # plasma cells
-  )
-)
-dev.copy(pdf, "plots1/scRNA/18_FeaturePlot_canonical_markers.pdf", width = 10, height = 8)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/18_FeaturePlot_canonical_markers.png",
-         width = 10, height = 8, units = "in", res = 300)
-dev.off()
-
-# CLUSTER ANNOTATION
-cluster_annotations <- c(
-  "0"="CAF ECM",
-  "1"="Macrophages M2",
-  "2"="CAF inflammatory",
-  "3"="Endothelial",
-  "4"="Myofibroblasts",
-  "5"="T NK cells",
-  "6"="Tumor cells",
-  "7"="Pericytes",
-  "8"="CD8 T cells",
-  "9"="Naive T cells",
-  "10"="Tumor secretory",
-  "11"="Tumor cells",
-  "12"="T cells",
-  "13"="Cycling cells",
-  "14"="CAF ECM",
-  "15"="Tumor epithelial",
-  "16"="Tumor cells",
-  "17"="Tumor stem like",
-  "18"="Secretory epithelial",
-  "19"="Activated CAF",
-  "20"="WNT CAF",
-  "21"="Ciliated epithelial",
-  "22"="Tumor cells",
-  "23"="Plasma cells",
-  "24"="Dendritic cells",
-  "25"="Activated T cells",
-  "26"="Cycling tumor cells",
-  "27"="B cells"
-)
-
-stopifnot(
-  length(cluster_annotations) ==
-    length(levels(GSE173682_umap))
-)
-
-# ADD CELL TYPE ANNOTATION TO OBJECT
-GSE173682_annotated_v1 <- GSE173682_umap
-head(colnames(GSE173682_annotated_v1))
-
-clusters <- as.character(Idents(GSE173682_annotated_v1))
-
-cell_types <- cluster_annotations[clusters]
-
-# assign cell names
-names(cell_types) <- colnames(GSE173682_annotated_v1)
-
-GSE173682_annotated_v1 <- AddMetaData(
-  GSE173682_annotated_v1,
-  metadata = cell_types,
-  col.name = "cell_type"
-)
-
-table(GSE173682_annotated_v1$cell_type)
-table(
-  Idents(GSE173682_annotated_v1),
-  GSE173682_annotated_v1$cell_type
-)
-
-DimPlot(
-  GSE173682_annotated_v1,
-  group.by = "cell_type",
-  label = TRUE,
-  repel = TRUE,
-  label.size = 3.5
-) + NoLegend()
-
-dev.copy(pdf, "plots1/scRNA/20_DimPlot_annotated_celltype.pdf", width = 7, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/20_DimPlot_annotated_celltype.png",
-         width = 7, height = 6, units = "in", res = 300)
-dev.off()
-
-DotPlot(
-  GSE173682_annotated_v1,
-  features = c(
-    "EPCAM","KRT8","KRT18",          # epithelial/tumor lineage markers
-    "COL1A1","POSTN","FAP",          # CAF
-    "CD3D","CD8A","CCR7",            # T cells
-    "MS4A1","JCHAIN",                # B/plasma
-    "CD68","CD163",                  # macrophages
-    "VWF","PECAM1",                  # endothelial
-    "HLA-DRA"                        # Dendritic
-    
-  ),
-  group.by = "cell_type"
-) + RotatedAxis()
-
-dev.copy(pdf, "plots1/scRNA/20_DotPlot_canonical_markers_by_celltype.pdf", width = 9, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/20_DotPlot_canonical_markers_by_celltype.png",
-         width = 9, height = 5, units = "in", res = 300)
-dev.off()
-
-saveRDS(GSE173682_annotated_v1, file = "results/GSE173682_annotated_v1.rds", compress = FALSE)
-GSE173682_annotated_v1 <- readRDS("results/GSE173682_annotated_v1.rds")
-
-# CHECK MODULE SCORE
-lasso_genes <- readRDS("results1/lasso_selected_genes_train.rds")
-lasso_genes
-
-present_genes <- lasso_genes[
-  lasso_genes %in% rownames(GSE173682_annotated_v1)
-]
-
-present_genes
-length(present_genes)
-cat(
-  "Genes detected:",
-  length(present_genes),
-  "of",
-  length(lasso_genes),
-  "\n"
-)
-
-GSE173682_annotated_v1_sc <- AddModuleScore(
-  GSE173682_annotated_v1,
-  features = list(present_genes),
-  name = "RiskScore"
-)
-
-colnames(
-  GSE173682_annotated_v1_sc@meta.data
-)
-
-summary(
-  GSE173682_annotated_v1_sc$RiskScore1
-)
-
-hist(
-  GSE173682_annotated_v1_sc$RiskScore1,
-  breaks = 50,
-  main = "Distribution of Signature Scores"
-)
-dev.copy(pdf, "plots1/scRNA/21_RiskScore_histogram.pdf", width = 6, height = 4)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/21_RiskScore_histogram.png",
-         width = 6, height = 4, units = "in", res = 300)
-dev.off()
-
-# VISUALIZE FULL SIGNATURE SCORE
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "RiskScore1",
-  reduction = "umap",
-  cols = c("lightgrey", "red"),
-  min.cutoff = "q10",
-  max.cutoff = "q90",
-  raster = FALSE
-)
-dev.copy(pdf, "plots1/scRNA/22_FeaturePlot_RiskScore1.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/22_FeaturePlot_RiskScore1.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# VIOLIN PLOT ACROSS CELL TYPES
-VlnPlot(
-  GSE173682_annotated_v1_sc,
-  features = "RiskScore1",
-  group.by = "cell_type",
-  pt.size = 0
-) +
-  
-  theme_classic(base_size = 15) +
-  
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      hjust = 1,
-      vjust = 0.5,
-      size = 10
-    ),
-    
-    legend.position = "none",
-    
-    plot.title = element_text(
-      hjust = 0.5, size = 15,
-      face = "bold"
-    )
-  )
-
-dev.copy(pdf, "plots1/scRNA/23_VlnPlot_RiskScore1_by_celltype.pdf", width = 9, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/23_VlnPlot_RiskScore1_by_celltype.png",
-         width = 9, height = 5, units = "in", res = 300)
-dev.off()
-
-# AVERAGE SCORE PER CELL TYPE
-avg_scores <-
-  GSE173682_annotated_v1_sc@meta.data %>%
-  group_by(cell_type) %>%
-  summarise(
-    mean_score = mean(RiskScore1),
-    median_score = median(RiskScore1),
-    n_cells = n()
-  ) %>%
-  arrange(desc(mean_score))
-
-kruskal_result <- kruskal.test(
-  RiskScore1 ~ cell_type,
-  data = GSE173682_annotated_v1_sc@meta.data
-)
-
-kruskal_result
-
-# BARPLOT OF CELL TYPE SCORES
-ggplot(
-  avg_scores,
-  aes(
-    x = reorder(cell_type, mean_score),
-    y = mean_score,
-    fill = mean_score
-  )
-) +
-  
-  geom_bar(
-    stat = "identity",
-    width = 0.8
-  ) +
-  
-  coord_flip() +
-  
-  theme_classic(base_size = 16) +
-  
-  labs(
-    title = "Average Prognostic Signature Score Across Cell Types",
-    x = "",
-    y = "Mean Signature Score"
-  ) +
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold"
-    ),
-    
-    axis.text.y = element_text(
-      face = "bold",
-      size = 11
-    ),
-    
-    legend.position = "none"
-  )
-
-dev.copy(pdf, "plots1/scRNA/25_Barplot_avg_scores.pdf", width = 8, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/25_Barplot_avg_scores.png",
-         width = 8, height = 6, units = "in", res = 300)
-dev.off()
-
-# DEFINE RISK AND PROTECTIVE GENES
-risk_genes <- c(
-  "PTGIS",
-  "TIMP3"
-)
-
-protective_genes <- c(
-  "CTSW",
-  "DIO2",
-  "GZMK",
-  "IHH",
-  "PPP1R16B",
-  "SPN",
-  "ZNF683"
-)
-
-# KEEP ONLY PRESENT GENES
-risk_genes <- risk_genes[
-  risk_genes %in%
-    rownames(GSE173682_annotated_v1_sc)
-]
-
-protective_genes <- protective_genes[
-  protective_genes %in%
-    rownames(GSE173682_annotated_v1_sc)
-]
-
-risk_genes
-protective_genes
-
-cat(
-  "Risk genes detected:",
-  length(risk_genes),
-  "\n"
-)
-
-cat(
-  "Protective genes detected:",
-  length(protective_genes),
-  "\n"
-)
-
-# ADD RISK PROGRAM SCORE
-GSE173682_annotated_v1_sc <- AddModuleScore(
-  GSE173682_annotated_v1_sc,
-  features = list(risk_genes),
-  name = "RiskProgram"
-)
-
-colnames(GSE173682_annotated_v1_sc@meta.data)
-
-summary(
-  GSE173682_annotated_v1_sc$RiskProgram1
-)
-
-# ADD PROTECTIVE PROGRAM SCORE
-GSE173682_annotated_v1_sc <- AddModuleScore(
-  GSE173682_annotated_v1_sc,
-  features = list(protective_genes),
-  name = "ProtectiveProgram"
-)
-
-colnames(GSE173682_annotated_v1_sc@meta.data)
-
-summary(
-  GSE173682_annotated_v1_sc$ProtectiveProgram1
-)
-
-# STATISTICAL TESTS FOR RISK AND PROTECTIVE PROGRAMS
-risk_program_test <- kruskal.test(
-  RiskProgram1 ~ cell_type,
-  data = GSE173682_annotated_v1_sc@meta.data
-)
-risk_program_test
-
-protective_program_test <- kruskal.test(
-  ProtectiveProgram1 ~ cell_type,
-  data = GSE173682_annotated_v1_sc@meta.data
-)
-protective_program_test
-
-saveRDS(
-  list(risk = risk_program_test, protective = protective_program_test),
-  file = "results1/scrna_subprogram_kruskal_tests_PERCELL_NAIVE.rds"
-)
-
-naive_kruskal_tests <- readRDS("results1/scrna_subprogram_kruskal_tests_PERCELL_NAIVE.rds")
-
-pseudobulk_scores <- GSE173682_annotated_v1_sc@meta.data %>%
-  group_by(sample, cell_type) %>%
-  summarise(
-    n_cells             = n(),
-    mean_RiskScore      = mean(RiskScore1),
-    mean_RiskProgram     = mean(RiskProgram1),
-    mean_ProtectiveProgram = mean(ProtectiveProgram1),
-    .groups = "drop"
-  )
-
-saveRDS(pseudobulk_scores, "results1/scrna_pseudobulk_scores_by_patient_celltype.rds")
-write.csv(pseudobulk_scores, "results1/scrna_pseudobulk_scores_by_patient_celltype.csv",
-          row.names = FALSE)
-
-pseudobulk_scores <- readRDS("results1/scrna_pseudobulk_scores_by_patient_celltype.rds")
-
-# How many patients contribute to each cell type -- check before trusting
-# a given cell type's pseudobulk comparison.
-patients_per_celltype <- pseudobulk_scores %>%
-  group_by(cell_type) %>%
-  summarise(n_patients = n_distinct(sample)) %>%
-  arrange(n_patients)
-cat("\n=== Patients contributing per cell type (pseudobulk N) ===\n")
-print(patients_per_celltype, n = Inf)
-
-risk_program_test_pseudobulk <- kruskal.test(
-  mean_RiskProgram ~ cell_type,
-  data = pseudobulk_scores
-)
-cat("\n=== Risk program, PATIENT-LEVEL pseudobulk Kruskal-Wallis ===\n")
-print(risk_program_test_pseudobulk)
-
-protective_program_test_pseudobulk <- kruskal.test(
-  mean_ProtectiveProgram ~ cell_type,
-  data = pseudobulk_scores
-)
-cat("\n=== Protective program, PATIENT-LEVEL pseudobulk Kruskal-Wallis ===\n")
-print(protective_program_test_pseudobulk)
-
-kruskal_result_pseudobulk <- kruskal.test(
-  mean_RiskScore ~ cell_type,
-  data = pseudobulk_scores
-)
-cat("\n=== Combined signature score, PATIENT-LEVEL pseudobulk Kruskal-Wallis ===\n")
-print(kruskal_result_pseudobulk)
-
-saveRDS(
-  list(
-    risk_pseudobulk       = risk_program_test_pseudobulk,
-    protective_pseudobulk = protective_program_test_pseudobulk,
-    combined_pseudobulk   = kruskal_result_pseudobulk,
-    patients_per_celltype = patients_per_celltype
-  ),
-  file = "results1/scrna_subprogram_kruskal_tests_PSEUDOBULK.rds"
-)
-
-pseudobulk_kruskal_tests <- readRDS("results1/scrna_subprogram_kruskal_tests_PSEUDOBULK.rds")
-
-# VISUALIZE RISK PROGRAM
-GSE173682_annotated_v1_sc$`Risk-Associated Program` <-
-  GSE173682_annotated_v1_sc$RiskProgram1
-
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "Risk-Associated Program",
-  reduction = "umap",
-  cols = c("lightgrey", "#D73027"),
-  min.cutoff = "q10",
-  max.cutoff = "q90"
-) &
-  theme_classic(base_size = 15) &
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 18
-    )
-  )
-dev.copy(pdf, "plots1/scRNA/31_FeaturePlot_RiskProgram.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/31_FeaturePlot_RiskProgram.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# VISUALIZE PROTECTIVE PROGRAM
-GSE173682_annotated_v1_sc$`Protective Immune Program` <-
-  GSE173682_annotated_v1_sc$ProtectiveProgram1
-
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "Protective Immune Program",
-  reduction = "umap",
-  cols = c("lightgrey", "#4575B4"),
-  min.cutoff = "q10",
-  max.cutoff = "q90"
-) &
-  theme_classic(base_size = 15) &
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 18
-    )
-  )
-dev.copy(pdf, "plots1/scRNA/32_FeaturePlot_ProtectiveProgram.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/32_FeaturePlot_ProtectiveProgram.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# COMPARE PROGRAMS ACROSS CELL TYPES
-options(repr.plot.width = 18, repr.plot.height = 7)
-VlnPlot(
-  GSE173682_annotated_v1_sc,
-  features = c(
-    "Risk-Associated Program",
-    "Protective Immune Program"
-  ),
-  group.by = "cell_type",
-  pt.size = 0
-) &
-  
-  theme_classic(base_size = 15) &
-  
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      hjust = 1,
-      vjust = 0.5,
-      size = 10
-    ),
-    
-    legend.position = "none",
-    
-    plot.title = element_text(
-      hjust = 0.5, size = 15,
-      face = "bold"
-    )
-  )
-
-dev.copy(pdf, "plots1/scRNA/33_VlnPlot_RiskProtective_by_celltype.pdf", width = 12, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/33_VlnPlot_RiskProtective_by_celltype.png",
-         width = 12, height = 5, units = "in", res = 300)
-dev.off()
-
-# DOTPLOT OF SIGNATURE GENES
-DotPlot(
-  GSE173682_annotated_v1_sc,
-  features = present_genes,
-  group.by = "cell_type"
-) +
-  RotatedAxis()
-
-dev.copy(pdf, "plots1/scRNA/34_DotPlot_signature_genes.pdf", width = 8, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/34_DotPlot_signature_genes.png",
-         width = 8, height = 5, units = "in", res = 300)
-dev.off()
-
-# SAVE FINAL OBJECT
-saveRDS(
-  GSE173682_annotated_v1_sc,
-  file = "results1/GSE173682_signature_validation.rds",
-  compress = FALSE
-)
-
-GSE173682_annotated_v1_sc <- readRDS("results1/GSE173682_signature_validation.rds")
-
-stopifnot(nrow(GSE173682_annotated_v1_sc@meta.data) == 65221)
-stopifnot(length(unique(GSE173682_annotated_v1_sc$seurat_clusters)) == 28)
-stopifnot(length(unique(GSE173682_annotated_v1_sc$cell_type)) == 24)
-cat("[CHECK] Final cells:", nrow(GSE173682_annotated_v1_sc@meta.data),
-    "| clusters:", length(unique(GSE173682_annotated_v1_sc$seurat_clusters)),
-    "| cell types:", length(unique(GSE173682_annotated_v1_sc$cell_type)), "\n")
-
-# FINAL PLOTTING
-
-# Annotated UMAP
-DimPlot(
-  GSE173682_annotated_v1_sc,
-  reduction = "umap",
-  group.by = "cell_type",
-  label = TRUE,
-  repel = TRUE
-) +
-  
-  theme_classic(base_size = 13) +
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    ),
-    
-    legend.position = "none"
-  ) +
-  
-  ggtitle("Cell-Type Annotation of UCEC Single-Cell Landscape")
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Celltype_Annotation_UMAP.pdf", width = 7, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Celltype_Annotation_UMAP.png",
-         width = 7, height = 6, units = "in", res = 300)
-dev.off()
-
-DotPlot(
-  GSE173682_annotated_v1_sc,
-  features = c(
-    "EPCAM","KRT8","KRT18",
-    "COL1A1","POSTN","ACTA2",
-    "CD3D","CD8A","CCR7",
-    "MS4A1","JCHAIN",
-    "CD68","CD163",
-    "VWF","PECAM1"
-  ),
-  group.by = "cell_type"
-) +
-  
-  RotatedAxis() +
-  
-  theme_classic(base_size = 13) +
-  
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      hjust = 1,
-      vjust = 0.5,
-      size = 10
-    ),
-    
-    axis.text.y = element_text(
-      size = 10
-    ),
-    
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  ) +
-  
-  ggtitle("Canonical Marker Expression Across Cell Types")
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Canonical_Marker_DotPlot.pdf", width = 9, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Canonical_Marker_DotPlot.png",
-         width = 9, height = 5, units = "in", res = 300)
-dev.off()
-
-# Combined 9-Gene Signature FeaturePlot
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "RiskScore1",
-  reduction = "umap",
-  cols = c("lightgrey", "red"),
-  min.cutoff = "q10",
-  max.cutoff = "q90"
-) &
-  
-  theme_classic(base_size = 13) &
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  )&
-  
-  ggtitle("Cellular Distribution of the 9-Gene Prognostic Signature")
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Cellular_Distribution_9Gene_Signature.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Cellular_Distribution_9Gene_Signature.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# Mean Signature Score Barplot
-ggplot(
-  avg_scores,
-  aes(
-    x = reorder(cell_type, mean_score),
-    y = mean_score,
-    fill = mean_score
-  )
-) +
-  
-  geom_bar(
-    stat = "identity",
-    width = 0.8
-  ) +
-  
-  coord_flip() +
-  
-  theme_classic(base_size = 13) +
-  
-  labs(
-    title = "Average 9-Gene Prognostic Signature Score Across Cell Types",
-    subtitle = paste0(
-      "Per-cell Kruskal-Wallis p < 2.2e-16 (naive, exploratory) | ",
-      "Patient-level pseudobulk p = ",
-      signif(kruskal_result_pseudobulk$p.value, 3)
-    ),
-    x = "",
-    y = "Mean Signature Score"
-  ) +
-  
-  theme(
-    plot.title = element_text(
-      face = "bold",
-      size = 13,
-      hjust = 0.5
-    ),
-    plot.subtitle = element_text(
-      size = 9,
-      hjust = 0.5
-    ),
-    
-    axis.text.y = element_text(
-      size = 10
-    ),
-    
-    legend.position = "none"
-  )
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Mean_Signature_Score_Barplot.pdf", width = 8, height = 6)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Mean_Signature_Score_Barplot.png",
-         width = 8, height = 6, units = "in", res = 300)
-dev.off()
-
-kruskal_result <- kruskal.test(
-  RiskScore1 ~ cell_type,
-  data = GSE173682_annotated_v1_sc@meta.data
-)
-
-kruskal_result
-
-# Risk vs Protective FeaturePlots
-# Risk-associated
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "Risk-Associated Program",
-  reduction = "umap",
-  cols = c("lightgrey", "#D73027"),
-  min.cutoff = "q10",
-  max.cutoff = "q90"
-) &
-  
-  theme_classic(base_size = 13) &
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  )
-
-dev.copy(pdf, "plots1/scRNA/FINAL_RiskAssociated_Program_FeaturePlot.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_RiskAssociated_Program_FeaturePlot.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# Protective immune
-FeaturePlot(
-  GSE173682_annotated_v1_sc,
-  features = "Protective Immune Program",
-  reduction = "umap",
-  cols = c("lightgrey", "#4575B4"),
-  min.cutoff = "q10",
-  max.cutoff = "q90"
-) &
-  
-  theme_classic(base_size = 13) &
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  )
-
-dev.copy(pdf, "plots1/scRNA/FINAL_ProtectiveImmune_Program_FeaturePlot.pdf", width = 6, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_ProtectiveImmune_Program_FeaturePlot.png",
-         width = 6, height = 5, units = "in", res = 300)
-dev.off()
-
-# Risk vs Protective Violin Plots
-VlnPlot(
-  GSE173682_annotated_v1_sc,
-  features = c(
-    "Risk-Associated Program",
-    "Protective Immune Program"
-  ),
-  group.by = "cell_type",
-  pt.size = 0
-) &
-  
-  theme_classic(base_size = 13) &
-  
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      hjust = 1,
-      vjust = 0.5,
-      size = 10
-    ),
-    
-    legend.position = "none",
-    
-    plot.title = element_text(
-      hjust = 0.5,
-      face = "bold",
-      size = 13
-    )
-  )
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Risk_vs_Protective_Violin.pdf", width = 12, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Risk_vs_Protective_Violin.png",
-         width = 12, height = 5, units = "in", res = 300)
-dev.off()
-
-# Grouped Biology Comparison
-GSE173682_annotated_v1_sc$major_group <- case_when(
-  
-  GSE173682_annotated_v1_sc$cell_type %in% c(
-    "CD8 T cells",
-    "T cells",
-    "T NK cells",
-    "Activated T cells",
-    "Naive T cells",
-    "B cells",
-    "Plasma cells",
-    "Dendritic cells",
-    "Macrophages M2"
-  ) ~ "Immune",
-  
-  GSE173682_annotated_v1_sc$cell_type %in% c(
-    "CAF ECM",
-    "CAF inflammatory",
-    "Activated CAF",
-    "WNT CAF",
-    "Myofibroblasts",
-    "Pericytes",
-    "Endothelial"
-  ) ~ "Stromal",
-  
-  TRUE ~ "Tumor"
-)
-
-kruskal.test(
-  RiskScore1 ~ major_group,
-  data = GSE173682_annotated_v1_sc@meta.data
-)
-
-major_group_lookup <- GSE173682_annotated_v1_sc@meta.data %>%
-  dplyr::select(cell_type, major_group) %>%
-  distinct()
-
-pseudobulk_major_group <- pseudobulk_scores %>%
-  left_join(major_group_lookup, by = "cell_type")
-
-kruskal_major_group_pseudobulk <- kruskal.test(
-  mean_RiskScore ~ major_group,
-  data = pseudobulk_major_group
-)
-cat("\n=== major_group, PATIENT-LEVEL pseudobulk Kruskal-Wallis ===\n")
-print(kruskal_major_group_pseudobulk)
-
-ggplot(
-  GSE173682_annotated_v1_sc@meta.data,
-  aes(
-    x = major_group,
-    y = RiskScore1,
-    fill = major_group
-  )
-) +
-  
-  geom_violin(trim = FALSE) +
-  
-  geom_boxplot(
-    width = 0.1,
-    outlier.shape = NA,
-    fill = "white"
-  ) +
-  
-  theme_classic(base_size = 13) +
-  
-  labs(
-    title = "Distribution of Prognostic Signature Scores Across Major Cellular Compartments",
-    subtitle = paste0(
-      "Patient-level pseudobulk Kruskal-Wallis p = ",
-      signif(kruskal_major_group_pseudobulk$p.value, 3)
-    ),
-    x = "",
-    y = "9-Gene Prognostic Signature Score"
-  ) +
-  
-  theme(
-    plot.title = element_text(
-      hjust = 0.1,
-      face = "bold",
-      size = 12
-    ),
-    plot.subtitle = element_text(
-      size = 9,
-      hjust = 0.1
-    ),
-    legend.position = "none"
-  )
-
-dev.copy(pdf, "plots1/scRNA/FINAL_Major_Cellular_Compartments_Violin.pdf", width = 7, height = 5)
-dev.off()
-dev.copy(png, filename = "plots1/scRNA/FINAL_Major_Cellular_Compartments_Violin.png",
-         width = 7, height = 5, units = "in", res = 300)
-dev.off()
+ec5 <- merge(x = seurat_list[[1]], y = seurat_list[-1],
+             add.cell.ids = names(seurat_list), project = "GSE173682_EC5")
+table(ec5$sample)
+head(colnames(ec5))
+
+# --- 4. Quality control -------------------------------------------------------
+ec5[["percent.mt"]] <- PercentageFeatureSet(ec5, pattern = "^MT-")
+
+p <- VlnPlot(ec5, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+             ncol = 3, pt.size = 0.05) & theme_classic(base_size = 13)
+save_plot(p, "07_QC_metrics_violin.png", 10, 4)
+
+ec5 <- subset(ec5, subset = nFeature_RNA > 300 & nFeature_RNA < 7000 & percent.mt < 12)
+print(table(ec5$sample))
+cat("[CHECK] Total cells:", ncol(ec5), "(expected 29521)\n")
+stopifnot(ncol(ec5) == 29521)
+
+# --- 5. Normalisation (SCTransform) and PCA -----------------------------------
+ec5 <- SCTransform(ec5, vars.to.regress = "percent.mt", verbose = TRUE)
+ec5 <- RunPCA(ec5, verbose = FALSE)
+saveRDS(ec5, "results/ec5_postSCT_PCA.rds")
+
+# The first 15 principal components are retained for downstream analyses
+save_plot(ElbowPlot(ec5, ndims = 40), "ElbowPlot.png", 7, 4)
+save_plot(DimPlot(ec5, reduction = "pca", group.by = "sample"), "10_PCA_by_sample.png", 6, 5)
+
+# --- 6. Neighbours, clustering and UMAP (unintegrated) ------------------------
+ec5 <- readRDS("results/ec5_postSCT_PCA.rds")
+stopifnot(ncol(ec5) == 29521)
+
+ec5 <- FindNeighbors(ec5, dims = 1:15)
+ec5 <- FindClusters(ec5, resolution = 0.5)
+ec5 <- RunUMAP(ec5, dims = 1:15)
+saveRDS(ec5, "results/ec5_umap.rds")
+
+save_plot(DimPlot(ec5, reduction = "umap", label = TRUE, repel = TRUE, raster = FALSE) + NoLegend(),
+          "13_UMAP_labeled.png", 7, 6)
+save_plot(DimPlot(ec5, reduction = "umap", group.by = "sample", shuffle = TRUE, raster = FALSE),
+          "13_UMAP_by_sample.png", 8, 6)
+
+# Contribution of each sample to each cluster
+tab <- table(cluster = ec5$seurat_clusters, sample = ec5$sample)
+print(tab)
+cat("\n[CHECK] Percentage of each cluster by sample\n")
+print(round(100 * prop.table(tab, margin = 1), 1))
+write.csv(as.data.frame.matrix(tab), "results/cluster_by_sample_counts.csv")
+
+# --- 7. Broad lineage check (tables only) -------------------------------------
+DefaultAssay(ec5) <- "SCT"
+markers <- list(
+  Epithelial  = c("EPCAM", "KRT8", "KRT18", "PAX8"),
+  Fibroblast  = c("COL1A1", "COL3A1", "DCN", "LUM"),
+  SmoothPeri  = c("ACTA2", "DES", "RGS5", "PDGFRB"),
+  Endothelial = c("PECAM1", "VWF", "CDH5"),
+  Immune      = c("PTPRC"),
+  T_NK        = c("CD3D", "CD3E", "NKG7"),
+  Myeloid     = c("LYZ", "CD68", "C1QA"),
+  B_Plasma    = c("MS4A1", "CD79A", "JCHAIN"),
+  Cycling     = c("MKI67", "TOP2A"),
+  Ciliated    = c("FOXJ1", "PIFO"))
+
+genes   <- unname(unlist(markers))
+missing <- setdiff(genes, rownames(ec5))
+cat("[CHECK] Markers not found:", if (length(missing)) paste(missing, collapse = ", ") else "none", "\n")
+genes <- intersect(genes, rownames(ec5))
+
+# DotPlot is used only to calculate the values; nothing is drawn
+d <- DotPlot(ec5, features = genes, group.by = "seurat_clusters")$data
+pct <- with(d, tapply(pct.exp,        list(cluster = id, gene = features.plot), mean))
+avg <- with(d, tapply(avg.exp.scaled, list(cluster = id, gene = features.plot), mean))
+pct <- round(pct[, genes]); avg <- round(avg[, genes], 1)
+write.csv(pct, "results/lineage_pct_by_cluster.csv")
+write.csv(avg, "results/lineage_scaledexp_by_cluster.csv")
+cat("\n=== % cells expressing ===\n");        print(pct)
+cat("\n=== Scaled average expression ===\n"); print(avg)
+
+cat("\n=== Package versions ===\n")
+for (pkg in c("Seurat", "SeuratObject", "ggplot2", "patchwork"))
+  cat(pkg, as.character(packageVersion(pkg)), "\n")
+
+# --- 8. Harmony integration and re-clustering ---------------------------------
+ec5 <- readRDS("results/ec5_umap.rds")
+stopifnot(ncol(ec5) == 29521)
+DefaultAssay(ec5) <- "SCT"
+
+ec5$cluster_unintegrated <- ec5$seurat_clusters      # kept for comparison
+
+# Integrate on the PCA space, using patient as the batch variable
+ec5 <- RunHarmony(ec5, group.by.vars = "sample")
+stopifnot("harmony" %in% Reductions(ec5))
+
+ec5 <- FindNeighbors(ec5, reduction = "harmony", dims = 1:15)
+ec5 <- FindClusters(ec5, resolution = 0.5)
+ec5 <- RunUMAP(ec5, reduction = "harmony", dims = 1:15)
+saveRDS(ec5, "results/ec5_harmony.rds")
+
+tab <- table(cluster = ec5$seurat_clusters, sample = ec5$sample)
+cat("\n=== Cells per cluster per sample ===\n");   print(tab)
+cat("\n=== Percentage of each cluster by sample ===\n")
+print(round(100 * prop.table(tab, margin = 1), 1))
+write.csv(as.data.frame.matrix(tab), "results/harmony_cluster_by_sample_counts.csv")
+
+genes <- c("EPCAM","KRT8","KRT18","PAX8","COL1A1","COL3A1","DCN","LUM",
+           "ACTA2","DES","RGS5","PDGFRB","PECAM1","VWF","CDH5","PTPRC",
+           "CD3D","CD3E","NKG7","LYZ","CD68","C1QA","MS4A1","CD79A","JCHAIN",
+           "MKI67","TOP2A","FOXJ1","PIFO")
+stopifnot(all(genes %in% rownames(ec5)))
+d <- DotPlot(ec5, features = genes, group.by = "seurat_clusters")$data
+pct <- with(d, tapply(pct.exp, list(cluster = id, gene = features.plot), mean))
+pct <- round(pct[, genes])
+write.csv(pct, "results/harmony_lineage_pct_by_cluster.csv")
+cat("\n=== % cells expressing ===\n"); print(pct)
+cat("\nharmony version:", as.character(packageVersion("harmony")), "\n")
+
+save_plot(DimPlot(ec5, reduction = "umap", label = TRUE, repel = TRUE, raster = FALSE) + NoLegend(),
+          "Harmony_UMAP_clusters.png", 7, 6)
+save_plot(DimPlot(ec5, reduction = "umap", group.by = "sample", shuffle = TRUE, raster = FALSE),
+          "Harmony_UMAP_by_sample.png", 8, 6)
+
+# --- 9. Doublets, QC and cluster markers --------------------------------------
+ec5 <- readRDS("results/ec5_harmony.rds")
+stopifnot(ncol(ec5) == 29521)
+
+# Doublet detection on raw counts, run separately for each sample
+rna    <- JoinLayers(ec5[["RNA"]])
+counts <- LayerData(rna, layer = "counts")[, colnames(ec5)]
+sce <- SingleCellExperiment(assays = list(counts = counts))
+sce <- scDblFinder(sce, samples = ec5@meta.data[colnames(counts), "sample"])
+ec5$doublet_score <- sce$scDblFinder.score
+ec5$doublet_class <- as.character(sce$scDblFinder.class)
+saveRDS(ec5, "results/ec5_harmony_dbl.rds")
+
+cat("\n=== Doublet calls by sample ===\n")
+print(table(ec5$sample, ec5$doublet_class))
+
+qc <- ec5@meta.data %>%
+  group_by(seurat_clusters) %>%
+  summarise(n_cells         = n(),
+            pct_doublet     = round(100 * mean(doublet_class == "doublet"), 1),
+            median_genes    = median(nFeature_RNA),
+            median_UMI      = median(nCount_RNA),
+            median_mito_pct = round(median(percent.mt), 1),
+            .groups = "drop")
+cat("\n=== QC by cluster ===\n"); print(as.data.frame(qc), row.names = FALSE)
+write.csv(qc, "results/harmony_qc_by_cluster.csv", row.names = FALSE)
+
+cat("\n=== Unintegrated cluster 21: new cluster vs doublet call ===\n")
+c21 <- ec5$cluster_unintegrated == "21"
+print(table(new_cluster = ec5$seurat_clusters[c21], call = ec5$doublet_class[c21]))
+
+DefaultAssay(ec5) <- "SCT"
+Idents(ec5) <- "seurat_clusters"
+ec5 <- PrepSCTFindMarkers(ec5)
+markers <- FindAllMarkers(ec5, only.pos = TRUE, min.pct = 0.25,
+                          logfc.threshold = 0.25, test.use = "wilcox")
+saveRDS(markers, "results/harmony_markers.rds")
+write.csv(markers, "results/harmony_markers.csv", row.names = FALSE)
+
+cat("\n=== Top 15 markers per cluster ===\n")
+top <- markers %>% filter(p_val_adj < 0.05) %>% group_by(cluster) %>%
+  slice_max(order_by = avg_log2FC, n = 15, with_ties = FALSE) %>%
+  summarise(genes = paste(gene, collapse = ", "), .groups = "drop")
+for (i in seq_len(nrow(top))) cat("\nCluster", as.character(top$cluster[i]), ":", top$genes[i], "\n")
+cat("\nscDblFinder version:", as.character(packageVersion("scDblFinder")), "\n")
+
+# --- 10. Remove doublets and re-cluster ---------------------------------------
+old <- readRDS("results/ec5_harmony_dbl.rds")
+stopifnot(ncol(old) == 29521)
+
+keep   <- colnames(old)[old$doublet_class == "singlet"]
+stopifnot(length(keep) == 26955)
+counts <- LayerData(JoinLayers(old[["RNA"]]), layer = "counts")[, keep]
+meta   <- old@meta.data[keep, c("sample", "percent.mt", "doublet_score", "cluster_unintegrated")]
+meta$cluster_before_dbl <- old@meta.data[keep, "seurat_clusters"]
+
+ec5 <- CreateSeuratObject(counts = counts, meta.data = meta)
+ec5[["RNA"]] <- split(ec5[["RNA"]], f = ec5$sample)
+stopifnot(length(Layers(ec5[["RNA"]], search = "counts")) == 5)
+rm(old); gc()
+
+ec5 <- SCTransform(ec5, vars.to.regress = "percent.mt", verbose = FALSE)
+ec5 <- RunPCA(ec5, verbose = FALSE)
+cat("\n=== PC standard deviations (1-20) ===\n")
+print(round(Stdev(ec5, reduction = "pca")[1:20], 2))
+
+ec5 <- RunHarmony(ec5, group.by.vars = "sample")
+ec5 <- FindNeighbors(ec5, reduction = "harmony", dims = 1:15)
+ec5 <- FindClusters(ec5, resolution = 0.5)
+ec5 <- RunUMAP(ec5, reduction = "harmony", dims = 1:15)
+saveRDS(ec5, "results/ec5_singlets_harmony.rds")
+
+tab <- table(cluster = ec5$seurat_clusters, sample = ec5$sample)
+cat("\n=== Cells per cluster per sample ===\n"); print(tab)
+cat("\n=== % of each cluster by sample ===\n"); print(round(100 * prop.table(tab, 1), 1))
+write.csv(as.data.frame.matrix(tab), "results/singlets_cluster_by_sample.csv")
+
+cat("\n=== Previous cluster (rows) vs new cluster (columns) ===\n")
+print(table(previous = ec5$cluster_before_dbl, new = ec5$seurat_clusters))
+
+# Lineage genes: % of cells with at least one count
+genes <- c("EPCAM","KRT8","PAX8","COL1A1","DCN","RGS5","PECAM1","PTPRC",
+           "CD3D","NKG7","LYZ","C1QA","TPSB2","CD79A","FOXJ1","MKI67","HSPA1A","FOS")
+stopifnot(all(genes %in% rownames(counts)))
+det <- as.matrix(counts[genes, colnames(ec5)] > 0)
+pct <- sapply(split(seq_len(ncol(ec5)), ec5$seurat_clusters),
+              function(i) 100 * rowMeans(det[, i, drop = FALSE]))
+cat("\n=== % cells expressing (rows = clusters) ===\n"); print(round(t(pct)))
+write.csv(round(t(pct), 1), "results/singlets_lineage_pct.csv")
+
+# Remaining cells from unintegrated cluster 21
+c21 <- colnames(ec5)[ec5$cluster_unintegrated == "21"]
+cat("\n=== Unintegrated cluster 21: cells remaining:", length(c21), "===\n")
+print(table(new_cluster = droplevels(ec5@meta.data[c21, "seurat_clusters"])))
+cat("\n% of these cells expressing:\n")
+print(round(100 * rowMeans(det[c("EPCAM","KRT8","CD3D","PTPRC"), c21])))
+cat("Number with both EPCAM and CD3D:", sum(det["EPCAM", c21] & det["CD3D", c21]), "\n")
+
+DefaultAssay(ec5) <- "SCT"
+Idents(ec5) <- "seurat_clusters"
+ec5 <- PrepSCTFindMarkers(ec5)
+markers <- FindAllMarkers(ec5, only.pos = TRUE, min.pct = 0.25,
+                          logfc.threshold = 0.25, test.use = "wilcox")
+saveRDS(ec5, "results/ec5_singlets_harmony.rds")
+write.csv(markers, "results/singlets_markers.csv", row.names = FALSE)
+
+cat("\n=== Top 15 markers per cluster ===\n")
+top <- markers %>% filter(p_val_adj < 0.05) %>% group_by(cluster) %>%
+  slice_max(order_by = avg_log2FC, n = 15, with_ties = FALSE) %>%
+  summarise(genes = paste(gene, collapse = ", "), .groups = "drop")
+for (i in seq_len(nrow(top))) cat("\nCluster", as.character(top$cluster[i]), ":", top$genes[i], "\n")
+
+save_plot(DimPlot(ec5, label = TRUE), "Singlets_UMAP_clusters.png", 8, 6)
+save_plot(DimPlot(ec5, group.by = "sample"), "Singlets_UMAP_by_sample.png", 8, 6)
+
+# --- 11. Raw vs SCTransform gene detection ------------------------------------
+genes <- c("EPCAM","KRT8","PAX8","CD3D","PTPRC",
+           "TIMP3","PTGIS","IHH","PPP1R16B","CTSW","ZNF683","DIO2","SPN","GZMK")
+
+compare <- function(obj, cells, title) {
+  raw <- LayerData(JoinLayers(obj[["RNA"]]), layer = "counts")
+  sct <- LayerData(obj, assay = "SCT", layer = "counts")
+  g <- genes[genes %in% rownames(raw) & genes %in% rownames(sct)]
+  out <- data.frame(gene = g,
+                    pct_raw = round(100 * Matrix::rowMeans(raw[g, cells] > 0), 1),
+                    pct_SCT = round(100 * Matrix::rowMeans(sct[g, cells] > 0), 1))
+  cat("\n===", title, "| cells:", length(cells), "===\n")
+  print(out, row.names = FALSE)
+  if (length(setdiff(genes, g))) cat("Not in both assays:", setdiff(genes, g), "\n")
+  cat("Median raw UMI:", median(obj$nCount_RNA[cells]),
+      "| Median SCT UMI:", median(obj$nCount_SCT[cells]), "\n")
+}
+
+dbl <- readRDS("results/ec5_harmony_dbl.rds")
+compare(dbl, colnames(dbl)[dbl$cluster_unintegrated == "21"], "Unintegrated cluster 21")
+rm(dbl); invisible(gc())
+
+ec5 <- readRDS("results/ec5_singlets_harmony.rds")
+compare(ec5, colnames(ec5), "All current cells")
+compare(ec5, colnames(ec5)[ec5$seurat_clusters == "0"], "Current cluster 0 (T cells)")
+
+# --- 12. Cell-type annotation and 9-gene expression ---------------------------
+stopifnot(ncol(ec5) == 29521 - 2566)
+
+# Cluster sizes must match the clusters that were reviewed for annotation
+sizes <- c(4389,3882,2715,2609,2180,1590,1494,1482,
+           1310,1284,1109,1049,718,701,233,210)
+stopifnot(identical(as.integer(table(factor(ec5$seurat_clusters, levels = 0:15))),
+                    as.integer(sizes)))
+
+annot <- data.frame(
+  cluster = as.character(0:15),
+  cell_type = c("T/NK cells", "Stromal fibroblasts (GREM1+)", "Epithelial",
+                "Stromal-like (stress signature)", "MMP-high stromal fibroblasts",
+                "Endothelial", "Macrophage/myeloid", "Fibroblasts (CXCL14+)",
+                "Mural-like (inflammatory)", "Endothelial",
+                "Epithelial-enriched (possibly mixed)", "Ciliated epithelial",
+                "Pericyte/SMC-like", "Secretory-like epithelial",
+                "T cell-like (stress signature)", "Mast cells"),
+  major_group = c("T/NK", "Fibroblast/stromal", "Epithelial", "Fibroblast/stromal",
+                  "Fibroblast/stromal", "Endothelial", "Myeloid", "Fibroblast/stromal",
+                  "Mural", "Endothelial", "Epithelial", "Epithelial", "Mural",
+                  "Epithelial", "T/NK", "Mast"))
+
+idx <- match(as.character(ec5$seurat_clusters), annot$cluster)
+stopifnot(!anyNA(idx))
+ec5$cell_type   <- annot$cell_type[idx]
+ec5$major_group <- annot$major_group[idx]
+
+# Log-normalised RNA values for all expression work
+DefaultAssay(ec5) <- "RNA"
+ec5[["RNA"]] <- JoinLayers(ec5[["RNA"]])
+ec5 <- NormalizeData(ec5, normalization.method = "LogNormalize", scale.factor = 10000)
+saveRDS(ec5, "results/ec5_annotated.rds")
+
+cat("\n=== Cells per major group per sample ===\n")
+print(table(ec5$major_group, ec5$sample))
+
+genes <- c("TIMP3","PTGIS",                                        # risk
+           "IHH","PPP1R16B","CTSW","ZNF683","DIO2","SPN","GZMK")   # protective
+stopifnot(all(genes %in% rownames(ec5)))
+raw  <- LayerData(ec5, assay = "RNA", layer = "counts")[genes, ]
+logn <- LayerData(ec5, assay = "RNA", layer = "data")[genes, ]
+
+by_group <- function(mat, groups, FUN)
+  sapply(split(seq_along(groups), groups), function(i) FUN(mat[, i, drop = FALSE]))
+pct_pos <- function(m) 100 * Matrix::rowMeans(m > 0)
+n_pos   <- function(m) Matrix::rowSums(m > 0)
+
+pct  <- by_group(raw,  ec5$major_group, pct_pos)
+npos <- by_group(raw,  ec5$major_group, n_pos)
+avg  <- by_group(logn, ec5$major_group, Matrix::rowMeans)
+pct2 <- by_group(raw,  ec5$cell_type,   pct_pos)
+
+cat("\n=== % of cells detecting each gene (raw counts) ===\n"); print(round(pct, 1))
+cat("\n=== Number of positive cells ===\n"); print(cbind(npos, Total = rowSums(npos)))
+cat("\n=== Mean log-normalized expression ===\n"); print(round(avg, 3))
+
+write.csv(round(pct, 2),  "results1/sig9_pct_by_major_group.csv")
+write.csv(npos,           "results1/sig9_npos_by_major_group.csv")
+write.csv(round(avg, 4),  "results1/sig9_meanexpr_by_major_group.csv")
+write.csv(round(pct2, 2), "results1/sig9_pct_by_cell_type.csv")
+
+save_plot(DimPlot(ec5, group.by = "cell_type", label = TRUE, repel = TRUE, label.size = 3) +
+            ggtitle(NULL), "Annotated_UMAP.png", 11, 7)
+
+# --- 13. Patient-level consistency of the nine genes --------------------------
+stopifnot(ncol(ec5) == 26955)
+genes  <- c("TIMP3","PTGIS","IHH","PPP1R16B","CTSW","ZNF683","DIO2","SPN","GZMK")
+groups <- c("Fibroblast/stromal","Mural","Endothelial","Epithelial","T/NK","Myeloid","Mast")
+patient <- unname(pid[as.character(ec5$sample)])
+stopifnot(!anyNA(patient), setequal(ec5$major_group, groups))
+
+raw <- LayerData(ec5, assay = "RNA", layer = "counts")
+lib <- Matrix::colSums(raw)
+g9  <- raw[genes, ]
+
+# One row per gene x cell group x patient
+res <- do.call(rbind, lapply(groups, function(gr)
+  do.call(rbind, lapply(unname(pid), function(p) {
+    i <- which(ec5$major_group == gr & patient == p)
+    data.frame(gene = genes, group = gr, patient = p, n_cells = length(i),
+               n_pos = Matrix::rowSums(g9[, i, drop = FALSE] > 0),
+               pct   = 100 * Matrix::rowMeans(g9[, i, drop = FALSE] > 0),
+               CPM   = 1e6 * Matrix::rowSums(g9[, i, drop = FALSE]) / sum(lib[i]),
+               row.names = NULL)
+  }))))
+write.csv(res, "results1/sig9_by_patient_and_group.csv", row.names = FALSE)
+
+wide <- function(d, v)
+  tapply(d[[v]], list(group = factor(d$group, groups), patient = d$patient), sum)
+
+cat("\n=== Cells per group per patient ===\n")
+print(wide(res[res$gene == genes[1], ], "n_cells"))
+for (g in genes) {
+  d <- res[res$gene == g, ]
+  cat("\n==========", g, "==========\n% of cells detecting:\n"); print(round(wide(d, "pct"), 1))
+  cat("Pseudobulk CPM:\n");                                      print(round(wide(d, "CPM"), 1))
+}
+
+# Top group in each patient (groups with fewer than 20 cells are not ranked)
+top_group <- function(g, p, v) {
+  d <- res[res$gene == g & res$patient == p & res$n_cells >= 20, ]
+  if (max(d[[v]]) == 0) return("not detected")
+  d$group[which.max(d[[v]])]
+}
+for (v in c("pct", "CPM")) {
+  tab <- t(sapply(genes, function(g) sapply(unname(pid), function(p) top_group(g, p, v))))
+  cat("\n=== Top cell group per patient, by", v, "===\n"); print(as.data.frame(tab))
+  write.csv(tab, paste0("results1/sig9_top_group_by_", v, ".csv"))
+}
+
+# --- 14. Figure 7: cellular distribution of the nine genes --------------------
+# A: UMAP by cell group | B: dot plot | C: every patient's pseudobulk value
+out <- "plots1/scRNA"
+f   <- function(x) file.path(out, x)
+
+risk  <- c("TIMP3","PTGIS")
+genes <- c(risk, "DIO2","IHH","GZMK","ZNF683","PPP1R16B","CTSW","SPN")
+cols  <- setNames(c("#E69F00","#8C564B","#0072B2","#009E73","#CC79A7","#D55E00","#56B4E9"), groups)
+stopifnot(nrow(res) == 9 * 7 * 5)
+
+## A. UMAP
+um <- as.data.frame(Embeddings(ec5, "umap")); names(um) <- c("x","y")
+um$group <- factor(ec5$major_group, groups)
+um <- um[sample(nrow(um)), ]
+n <- table(um$group)
+pA <- ggplot(um, aes(x, y, colour = group)) +
+  geom_point(size = 0.1) +
+  scale_colour_manual(values = cols, name = NULL,
+                      labels = paste0(groups, " (", format(as.integer(n[groups]),
+                                                           big.mark = ",", trim = TRUE), ")")) +
+  guides(colour = guide_legend(override.aes = list(size = 2.5), ncol = 2)) +
+  labs(x = "UMAP 1", y = "UMAP 2") +
+  theme_classic(base_size = 10) +
+  theme(legend.position = "bottom", legend.text = element_text(size = 8),
+        legend.key.height = unit(0.16, "in"))
+save_plot(pA, "Fig7A_UMAP.png", 4.8, 5.5)
+
+## B. Dot plot (base R)
+raw  <- LayerData(ec5, assay = "RNA", layer = "counts")[genes, ]
+logn <- LayerData(ec5, assay = "RNA", layer = "data")[genes, ]
+pct <- sapply(groups, function(g) 100 * Matrix::rowMeans(raw[, ec5$major_group == g] > 0))
+avg <- sapply(groups, function(g) Matrix::rowMeans(logn[, ec5$major_group == g]))
+rel <- avg / apply(avg, 1, max)
+write.csv(round(pct, 2), "results1/fig7B_pct.csv")
+write.csv(round(rel, 4), "results1/fig7B_relative_expression.csv")
+
+xpos <- c(1, 2, 3.6 + 0:6)
+ypos <- rev(seq_along(groups))
+ramp <- colorRampPalette(c("grey85", "#08306B"))(100)
+dotsize <- function(p) 3.2 * sqrt(p / max(pct))
+
+draw_7B <- function() {
+  layout(matrix(1:2, 2, 1), heights = c(4.2, 1.3))
+  par(mar = c(5, 9, 2.2, 0.5))
+  plot(NA, xlim = c(0.4, 10.1), ylim = c(0.4, 7.6), axes = FALSE, ann = FALSE, xaxs = "i", yaxs = "i")
+  segments(c(rep(0.45, 7), rep(3.05, 7)), rep(ypos, 2),
+           c(rep(2.55, 7), rep(10.05, 7)), rep(ypos, 2), col = "grey92")
+  rect(c(0.45, 3.05), 0.4, c(2.55, 10.05), 7.6, border = "grey30")
+  for (j in seq_along(groups))
+    points(xpos, rep(ypos[j], 9), pch = 16, cex = dotsize(pct[genes, j]),
+           col = ramp[1 + round(99 * rel[genes, j])])
+  axis(2, at = ypos, labels = groups, las = 1, tick = FALSE, line = -0.6)
+  text(xpos, 0.15, labels = genes, srt = 45, adj = 1, font = 3, xpd = NA)
+  mtext("Risk", side = 3, at = 1.5, line = 0.4, font = 2)
+  mtext("Protective", side = 3, at = 6.55, line = 0.4, font = 2)
+  par(mar = c(0.2, 0.2, 0.2, 0.2))
+  plot(NA, xlim = c(0, 10), ylim = c(0, 4), axes = FALSE, ann = FALSE)
+  text(0.3, 3.3, "% cells detecting", adj = 0, font = 2)
+  key <- c(1, 10, 25, 50, 75); kx <- seq(0.6, 4.2, length.out = 5)
+  points(kx, rep(2, 5), pch = 16, cex = dotsize(key), col = "grey30")
+  text(kx, 0.8, key)
+  text(5.6, 3.3, "Relative mean expression", adj = 0, font = 2)
+  bx <- seq(5.7, 9.4, length.out = 101)
+  rect(bx[-101], 1.6, bx[-1], 2.4, col = ramp, border = NA)
+  text(c(5.7, 7.55, 9.4), 0.8, c("0", "0.5", "1"))
+}
+png(f("Fig7B_dotplot.png"), width = 5.2, height = 5.5, units = "in",
+    res = 300, pointsize = 9, bg = "white"); draw_7B(); invisible(dev.off())
+pdf(f("Fig7B_dotplot.pdf"), width = 5.2, height = 5.5, pointsize = 9)
+draw_7B(); invisible(dev.off())
+
+## C. Every patient (groups with >= 20 cells)
+pb <- res[res$n_cells >= 20, ]
+pb$value <- log2(pb$CPM + 1)
+pb$gene  <- factor(pb$gene, genes)
+pb$group <- factor(pb$group, groups)
+pC <- ggplot(pb, aes(group, value)) +
+  stat_summary(fun = median, fun.min = median, fun.max = median,
+               geom = "crossbar", width = 0.65, linewidth = 0.25) +
+  geom_point(aes(colour = group, shape = patient), size = 1.5,
+             position = position_jitter(width = 0.15, height = 0, seed = 123)) +
+  facet_wrap(~ gene, ncol = 3, scales = "free_y") +
+  scale_colour_manual(values = cols, guide = "none") +
+  scale_shape_manual(values = c(16, 17, 15, 3, 4), name = "Patient") +
+  labs(x = NULL, y = expression(log[2]*"(pseudobulk CPM + 1)")) +
+  theme_bw(base_size = 10) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        strip.text = element_text(face = "italic"), legend.position = "bottom")
+save_plot(pC, "Fig7C_patients.png", 10, 8.5)
+
+## Combine A, B and C (10 x 14 inches, 300 dpi)
+place <- function(file, left, top, w, h)
+  grid.raster(png::readPNG(f(file)), x = unit(left, "in"), y = unit(top, "in"),
+              width = unit(w, "in"), height = unit(h, "in"), just = c("left", "top"))
+draw_fig7 <- function() {
+  grid.newpage()
+  place("Fig7A_UMAP.png",     0,   14,  4.8, 5.5)
+  place("Fig7B_dotplot.png",  4.8, 14,  5.2, 5.5)
+  place("Fig7C_patients.png", 0,   8.5, 10,  8.5)
+  grid.text(c("A","B","C"), x = unit(c(0.08, 4.88, 0.08), "in"),
+            y = unit(c(13.92, 13.92, 8.45), "in"), just = c("left","top"),
+            gp = gpar(fontsize = 16, fontface = "bold"))
+}
+png(f("Figure7_scRNA.png"), width = 10, height = 14, units = "in", res = 300, bg = "white")
+draw_fig7(); invisible(dev.off())
+pdf(f("Figure7_scRNA.pdf"), width = 10, height = 14); draw_fig7(); invisible(dev.off())
+cat("[SAVED] Figure7_scRNA (png + pdf)\n")
+
+# --- 15. Patient-mixing UMAPs (before and after Harmony, final object) --------
+pcol <- setNames(c("#E69F00","#56B4E9","#009E73","#0072B2","#CC79A7"), paste0("P", 1:5))
+
+make_panel <- function(rds, n_expected, title, file) {
+  obj <- readRDS(rds)
+  stopifnot(ncol(obj) == n_expected)
+  d <- as.data.frame(Embeddings(obj, "umap")); names(d) <- c("x","y")
+  d$patient <- factor(unname(pid[as.character(obj$sample)]), names(pcol))
+  stopifnot(!anyNA(d$patient))
+  d <- d[sample(nrow(d)), ]                 # random order so no patient is on top
+  p <- ggplot(d, aes(x, y, colour = patient)) +
+    geom_point(size = 0.08) +
+    scale_colour_manual(values = pcol, name = NULL) +
+    guides(colour = guide_legend(override.aes = list(size = 2.5), nrow = 1)) +
+    labs(title = title, subtitle = paste(format(n_expected, big.mark = ","), "cells"),
+         x = "UMAP 1", y = "UMAP 2") +
+    theme_classic(base_size = 9) + theme(legend.position = "bottom")
+  save_plot(p, file, 3.4, 3.9)
+  rm(obj); invisible(gc())
+}
+
+make_panel("results/ec5_umap.rds",      29521, "Before Harmony",          "S1A.png")
+make_panel("results/ec5_harmony.rds",   29521, "After Harmony",           "S1B.png")
+make_panel("results/ec5_annotated.rds", 26955, "Final, doublets removed", "S1C.png")
+
+draw_S1 <- function() {
+  grid.newpage()
+  for (k in 1:3)
+    grid.raster(readPNG(file.path(out, paste0("S1", c("A","B","C")[k], ".png"))),
+                x = unit((k - 1) * 3.4, "in"), y = unit(0, "in"),
+                width = unit(3.4, "in"), height = unit(3.9, "in"), just = c("left","bottom"))
+  grid.text(c("A","B","C"), x = unit(c(0.04, 3.44, 6.84), "in"), y = unit(3.86, "in"),
+            just = c("left","top"), gp = gpar(fontsize = 13, fontface = "bold"))
+}
+png(file.path(out, "FigureS1_patient_mixing.png"), width = 10.2, height = 3.9,
+    units = "in", res = 300, bg = "white"); draw_S1(); invisible(dev.off())
+pdf(file.path(out, "FigureS1_patient_mixing.pdf"), width = 10.2, height = 3.9)
+draw_S1(); invisible(dev.off())
+cat("[SAVED] FigureS1_patient_mixing (png + pdf)\n")
+
+writeLines(capture.output(sessionInfo()), "results1/sessionInfo_06_scRNA.txt")
+cat("\nscRNA SCRIPT DONE\n")

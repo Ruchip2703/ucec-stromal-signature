@@ -1,7 +1,17 @@
-# 03_cox_lasso_WL.R
+# ==============================================================================
+# 03_cox_lasso.R
+# Purpose: Build the prognostic signature on the training set: univariate Cox
+#          screening -> LASSO-Cox -> risk score -> survival evaluation in the
+#          training, test and full cohorts -> nested multivariable Cox models
+#          adjusted for age, FIGO stage and molecular subtype.
+# Input:   results1/stromal_deg_expr_matrix.rds,
+#          results1/analytic_cohort_train_test_split.rds (from script 02),
+#          results/survival_patient.rds, results/clinical_patient.rds
+# Output:  results1/ (risk scores, Cox/ROC/KM objects, multivariable models)
 #
-# Prognostic model: univariate Cox screening, LASSO-Cox (10-fold CV), risk score, Kaplan-Meier, time-dependent ROC and subtype-adjusted multivariable Cox.
-# Input: results1/ (from 02)  |  Output: results1/
+# Train/test membership is fixed in script 02 and is not re-split here.
+# The risk-score cutoff is the training-set median.
+# ==============================================================================
 
 if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
 if (!requireNamespace("TCGAbiolinks", quietly = TRUE)) {
@@ -20,33 +30,34 @@ set.seed(123)
 
 dir.create("results1", showWarnings = FALSE, recursive = TRUE)
 
-# LOAD PRE-SPLIT COHORT + CANDIDATE STROMAL DEG EXPRESSION
+# --- Load cohort and candidate-gene expression --------------------------------
 stromal_deg_expr <- readRDS("results1/stromal_deg_expr_matrix.rds")            # 541 x 501
-split            <- readRDS("results1/analytic_cohort_train_test_split.rds")   # train/test patient IDs
-survival_patient <- readRDS("results/survival_patient.rds")   # raw input
-clinical_patient <- readRDS("results/clinical_patient.rds")   # raw input
+split            <- readRDS("results1/analytic_cohort_train_test_split.rds")
+survival_patient <- readRDS("results/survival_patient.rds")
+clinical_patient <- readRDS("results/clinical_patient.rds")
 survival_patient$patient_id <- substr(survival_patient$sample, 1, 12)
 
 survival_patient <- survival_patient[match(rownames(stromal_deg_expr), survival_patient$patient_id), ]
-clinical_patient  <- clinical_patient[match(rownames(stromal_deg_expr), clinical_patient$patient_id), ]
+clinical_patient <- clinical_patient[match(rownames(stromal_deg_expr), clinical_patient$patient_id), ]
 
 stopifnot(all(rownames(stromal_deg_expr) == survival_patient$patient_id))
 stopifnot(all(rownames(stromal_deg_expr) == clinical_patient$patient_id))
 stopifnot(all(survival_patient$patient_id == clinical_patient$patient_id))
 
-dim(stromal_deg_expr)   # expect 541 x 501
+dim(stromal_deg_expr)   # 541 x 501
 
+# --- Train / test sets --------------------------------------------------------
 train_expr <- stromal_deg_expr[split$train_patients, ]
 test_expr  <- stromal_deg_expr[split$test_patients, ]
-dim(train_expr)   # expect 405 x 501
-dim(test_expr)    # expect 136 x 501
+dim(train_expr)   # 405 x 501
+dim(test_expr)    # 136 x 501
 
 train_survival <- survival_patient[match(split$train_patients, survival_patient$patient_id), ]
 test_survival  <- survival_patient[match(split$test_patients,  survival_patient$patient_id), ]
-dim(train_survival)   # expect 405 x 7
-dim(test_survival)    # expect 136 x 7
+dim(train_survival)   # 405 x 7
+dim(test_survival)    # 136 x 7
 
-# UNIVARIATE COX SCREENING (TRAINING COHORT ONLY)
+# --- Univariate Cox screening (training set) ----------------------------------
 surv_object <- Surv(time = train_survival$OS.time, event = train_survival$OS)
 
 uni_cox_results <- lapply(colnames(train_expr), function(gene) {
@@ -61,19 +72,17 @@ uni_cox_results <- lapply(colnames(train_expr), function(gene) {
   )
 })
 uni_cox_results <- do.call(rbind, uni_cox_results)
-dim(uni_cox_results)   # expect 501 x 5
+dim(uni_cox_results)   # 501 x 5
 
 uni_cox_results$FDR <- p.adjust(uni_cox_results$p.value, method = "fdr")
 
 uni_sig_genes <- uni_cox_results %>% filter(p.value < 0.01)
-dim(uni_sig_genes)   # expect 32 x 6
+dim(uni_sig_genes)   # 32 x 6
 
 saveRDS(uni_cox_results, "results1/univariate_cox_results_train.rds")
 saveRDS(uni_sig_genes,   "results1/univariate_significant_genes_train.rds")
 
-# LASSO-COX (10-FOLD CV)
-uni_cox_results <- readRDS("results1/univariate_cox_results_train.rds")
-uni_sig_genes <- readRDS("results1/univariate_significant_genes_train.rds")
+# --- LASSO-Cox (10-fold cross-validation) -------------------------------------
 lasso_genes <- uni_sig_genes$Gene
 x <- as.matrix(train_expr[, lasso_genes])
 y <- Surv(train_survival$OS.time, train_survival$OS)
@@ -87,14 +96,14 @@ saveRDS(cvfit, "results1/cvfit.rds")
 cvfit$lambda.min
 cvfit$lambda.1se
 
-lasso_coef <- coef(cvfit, s = "lambda.min")
+lasso_coef  <- coef(cvfit, s = "lambda.min")
 lasso_genes <- rownames(lasso_coef)[which(lasso_coef != 0)]
-lasso_genes
+lasso_genes   # CTSW, DIO2, GZMK, IHH, PPP1R16B, PTGIS, SPN, TIMP3, ZNF683
 
 saveRDS(lasso_genes, "results1/lasso_selected_genes_train.rds")
 saveRDS(lasso_coef,  "results1/lasso_coefficients_train.rds")
 
-# FINAL COEFFICIENT TABLE
+# --- Final coefficient table --------------------------------------------------
 lasso_coef_df <- as.data.frame(as.matrix(lasso_coef))
 lasso_coef_df$Gene <- rownames(lasso_coef_df)
 colnames(lasso_coef_df)[1] <- "Coefficient"
@@ -114,9 +123,8 @@ lasso_summary <- lasso_coef_df %>%
 lasso_summary
 saveRDS(lasso_coef_df, "results1/lasso_coefficients_dataframe.rds")
 
-# RISK SCORE CALCULATION (TRAIN / TEST / FULL)
+# --- Risk score (training median cutoff) --------------------------------------
 selected_genes <- lasso_coef_df$Gene
-lasso_coef_df  <- lasso_coef_df[match(selected_genes, lasso_coef_df$Gene), ]
 coef_vector    <- lasso_coef_df$Coefficient
 names(coef_vector) <- lasso_coef_df$Gene
 
@@ -141,7 +149,7 @@ test_survival$risk_group <- factor(
 saveRDS(train_survival, "results1/train_survival_with_risk.rds")
 saveRDS(test_survival,  "results1/test_survival_with_risk.rds")
 
-# KAPLAN-MEIER (TRAIN / TEST)
+# --- Kaplan-Meier: training and test sets -------------------------------------
 km_train <- survfit(Surv(OS.time, OS) ~ risk_group, data = train_survival)
 ggsurvplot(km_train, data = train_survival, pval = TRUE, conf.int = FALSE,
            risk.table = TRUE, risk.table.col = "strata", risk.table.height = 0.25,
@@ -160,7 +168,7 @@ ggsurvplot(km_test, data = test_survival, pval = TRUE, conf.int = FALSE,
            palette = c("#00BFC4", "#F8766D"))
 saveRDS(km_test, "results1/km_test.rds")
 
-# UNIVARIATE COX ON RISK SCORE (TRAIN / TEST)
+# --- Univariate Cox on the risk score: training and test sets -----------------
 cox_train <- coxph(Surv(OS.time, OS) ~ risk_score, data = train_survival)
 summary(cox_train)
 saveRDS(cox_train, "results1/cox_train.rds")
@@ -177,7 +185,7 @@ cox_test_results <- tidy(cox_test, exponentiate = TRUE, conf.int = TRUE) %>%
 saveRDS(cox_train_results, "results1/cox_train_results.rds")
 saveRDS(cox_test_results,  "results1/cox_test_results.rds")
 
-# TIME-DEPENDENT ROC (TRAIN / TEST)
+# --- Time-dependent ROC: training and test sets -------------------------------
 roc_train <- timeROC(
   T = train_survival$OS.time, delta = train_survival$OS,
   marker = train_survival$risk_score, cause = 1,
@@ -194,7 +202,7 @@ roc_test <- timeROC(
 roc_test$AUC
 saveRDS(roc_test, "results1/roc_test.rds")
 
-# FULL-COHORT RISK SCORE, KM, COX, ROC
+# --- Full cohort: risk score, Kaplan-Meier, Cox, ROC --------------------------
 full_selected <- stromal_deg_expr[, selected_genes]
 dim(full_selected)   # 541 x 9
 
@@ -205,7 +213,7 @@ survival_patient$risk_group <- factor(
   ifelse(survival_patient$risk_score >= cutoff, "High", "Low"),
   levels = c("Low", "High")
 )
-table(survival_patient$risk_group)
+table(survival_patient$risk_group)   # Low 266, High 275
 
 saveRDS(survival_patient, "results1/full_survival_with_risk.rds")
 
@@ -230,7 +238,7 @@ roc_full <- timeROC(
 roc_full$AUC
 saveRDS(roc_full, "results1/roc_full.rds")
 
-# MULTIVARIABLE COX
+# --- Multivariable Cox: age, FIGO stage and molecular subtype -----------------
 clinical_selected <- clinical_patient[, c("patient_id", "age_at_index.demographic", "figo_stage.diagnoses")]
 
 multi_data_base <- merge(survival_patient, clinical_selected, by = "patient_id")
@@ -249,15 +257,14 @@ multi_data_base$stage_group <- factor(
   levels = c("Early", "Advanced")
 )
 
-dim(multi_data_base)
+dim(multi_data_base)   # 539 x 14 (2 patients lack age or stage)
 saveRDS(multi_data_base, "results1/multi_data_base_n539.rds")
 
-uni_age   <- coxph(Surv(OS.time, OS) ~ age, data = multi_data_base)
-uni_stage <- coxph(Surv(OS.time, OS) ~ stage_group, data = multi_data_base)
-uni_risk  <- coxph(Surv(OS.time, OS) ~ risk_score, data = multi_data_base)
+uni_risk <- coxph(Surv(OS.time, OS) ~ risk_score, data = multi_data_base)
 print(summary(uni_risk))
 saveRDS(uni_risk, "results1/uni_risk_n539.rds")
 
+# Molecular subtype (TCGA PanCancer Atlas)
 all_subtypes <- PanCancerAtlas_subtypes()
 ucec_subtypes <- all_subtypes %>%
   filter(cancer.type == "UCEC") %>%
@@ -275,13 +282,13 @@ n_subtype <- sum(!is.na(multi_data_subtype$Subtype_Selected))
 cat("[CHECK] Patients with subtype call:", n_subtype, "/", nrow(multi_data_subtype), "\n")
 if (n_subtype < 500) warning("Fewer subtype matches than expected (~530) -- verify barcode format")
 
+# Subtype-complete cases: all nested models are fit on the same patients
 multi_data <- multi_data_subtype %>% filter(!is.na(Subtype_Selected))
-dim(multi_data)
+dim(multi_data)   # 530 x 15
 
 saveRDS(multi_data, "results1/multi_data.rds")
-multi_data <- readRDS("results1/multi_data.rds")
 
-# Nested 3-model comparison, all on n=530
+# Nested models, all on n = 530
 model1 <- coxph(Surv(OS.time, OS) ~ risk_score, data = multi_data)
 model2 <- coxph(Surv(OS.time, OS) ~ risk_score + age + stage_group, data = multi_data)
 model3 <- coxph(Surv(OS.time, OS) ~ risk_score + age + stage_group + Subtype_Selected, data = multi_data)
@@ -312,13 +319,14 @@ saveRDS(list(model1 = model1, model2 = model2, model3 = model3, lrt = lrt_subtyp
         "results1/subtype_nested_cox_models.rds")
 write.csv(subtype_cox_summary, "results1/subtype_adjusted_cox_summary.csv", row.names = FALSE)
 
+# Model 3 is the primary multivariable model
 multi_cox <- model3
 summary(multi_cox)
 saveRDS(multi_cox, "results1/multivariable_cox.rds")
 
+# --- Proportional hazards assumption ------------------------------------------
 ph_test <- cox.zph(multi_cox)
 ph_test
-
 saveRDS(ph_test, "results1/ph_test.rds")
 
 par(mfrow = c(2, 2))

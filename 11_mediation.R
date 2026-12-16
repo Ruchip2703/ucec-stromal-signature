@@ -1,8 +1,21 @@
-# 11_mediation_WL.R
+# ==============================================================================
+# 11_mediation.R
+# Purpose: Does immune exclusion (from TIDE) mediate the association between
+#          risk group and overall survival?
 #
-# Does immune exclusion mediate the effect of risk group on overall survival? Cox attenuation check and causal mediation analysis.
-# Input: results1/survival_with_drug_sensitivity.rds  |  Output: results1/mediation_exclusion_result.rds
+# Steps:   sequential Cox attenuation check -> subtype-adjusted Cox model ->
+#          causal mediation (mediator: linear model for Exclusion; outcome:
+#          Weibull survival model; 1,000 simulations).
+#
+# Input:   results1/survival_with_drug_sensitivity.rds   (from 10_oncopredict.R;
+#          n = 541; contains OS, OS.time, risk_group, Exclusion, Subtype_Selected)
+# Output:  results1/mediation_analysis_data.rds
+#          results1/cox_full_subtype_adjusted.rds
+#          results1/mediation_exclusion_result.rds
+# Note:    mediate() uses simulation, so its confidence intervals depend on the seed.
+# ==============================================================================
 
+# --- 0. Setup -----------------------------------------------------------------
 if (!requireNamespace("survival", quietly = TRUE)) install.packages("survival")
 if (!requireNamespace("mediation", quietly = TRUE)) install.packages("mediation")
 if (!requireNamespace("dplyr", quietly = TRUE)) install.packages("dplyr")
@@ -15,7 +28,7 @@ set.seed(123)
 
 dir.create("results1", showWarnings = FALSE, recursive = TRUE)
 
-# LOAD DATA
+# --- 1. Load data -------------------------------------------------------------
 survival_drug <- readRDS("results1/survival_with_drug_sensitivity.rds")
 
 stopifnot(all(c("OS", "OS.time", "risk_group", "Exclusion", "Subtype_Selected") %in% colnames(survival_drug)))
@@ -29,19 +42,16 @@ med_data <- survival_drug %>%
   filter(!is.na(OS), !is.na(OS.time), !is.na(Exclusion), !is.na(Subtype_Selected)) %>%
   mutate(risk_group = factor(risk_group, levels = c("Low", "High")))
 
-# SANITY CHECK: complete cases
+# Check: complete cases
 cat("[CHECK] Complete cases for mediation:", nrow(med_data), "\n")
 if (nrow(med_data) < 500) warning("More missingness than expected -- verify upstream merges")
 
-# CHECKPOINT
 saveRDS(med_data, "results1/mediation_analysis_data.rds")
 cat("[SAVED] results1/mediation_analysis_data.rds\n\n")
 
-# SEQUENTIAL COX ATTENUATION CHECK (simple, standard first look)
-# Logic: if Exclusion mediates risk_group's effect on survival, adding
-# Exclusion to the model should shrink risk_group's log(HR) toward zero.
-med_data <- readRDS("results1/mediation_analysis_data.rds")
-
+# --- 2. Sequential Cox attenuation check --------------------------------------
+# If Exclusion mediates the effect of risk group on survival, adding Exclusion
+# to the model should move the risk-group log(HR) toward zero.
 cox_unadjusted      <- coxph(Surv(OS.time, OS) ~ risk_group, data = med_data)
 cox_mediator_added  <- coxph(Surv(OS.time, OS) ~ risk_group + Exclusion, data = med_data)
 
@@ -56,10 +66,11 @@ pct_attenuation <- 100 * (logHR_A - logHR_B) / logHR_A
 
 cat("\n[CHECK] log(HR) attenuation after adding Exclusion:", round(pct_attenuation, 1), "%\n")
 cat("[CHECK] Interpretation: a LARGE POSITIVE attenuation (e.g. >20%) would\n")
-cat("        suggest mediation; a small/negative value (as found here) means\n")
-cat("        Exclusion does not explain risk_group's survival effect.\n")
+cat("        suggest mediation; a small or negative value means\n")
+cat("        Exclusion does not explain the survival effect of risk group.\n")
 
-# SUBTYPE-ADJUSTED COX MODEL FOR EXCLUSION (this is the correct
+# --- 3. Subtype-adjusted Cox model with Exclusion -----------------------------
+# Model B above does not include subtype; this model adds it.
 cox_full <- coxph(Surv(OS.time, OS) ~ risk_group + Exclusion + Subtype_Selected,
                   data = med_data)
 
@@ -70,14 +81,12 @@ cat("\n[VERIFY] Exclusion p-value, subtype-adjusted Cox model:",
     summary(cox_full)$coefficients["Exclusion", "Pr(>|z|)"], "\n")
 
 saveRDS(cox_full, "results1/cox_full_subtype_adjusted.rds")
-cox_full <- readRDS("results1/cox_full_subtype_adjusted.rds")   # checkpoint reload
 
-# FORMAL CAUSAL MEDIATION ANALYSIS
-# Mediator model: does risk_group predict Exclusion (subtype-adjusted)?
-# Outcome model: parametric AFT survival model (mediate() does not support
-# coxph directly; survreg is the standard substitute for survival mediation).
-# NOTE: survreg's AFT parameterization has the OPPOSITE sign convention from
-# Cox HRs -- do not directly compare coefficient signs across Step 2 and 3.
+# --- 4. Causal mediation analysis ---------------------------------------------
+# Mediator model: risk group -> Exclusion (subtype-adjusted).
+# Outcome model: Weibull survival model (mediate() does not accept coxph).
+# The Weibull model is an accelerated failure time model, so its coefficient
+# signs are opposite to Cox log(HR); do not compare signs with step 2.
 mediator_model <- lm(Exclusion ~ risk_group + Subtype_Selected, data = med_data)
 outcome_model  <- survreg(Surv(OS.time, OS) ~ risk_group + Exclusion + Subtype_Selected,
                           data = med_data, dist = "weibull")
@@ -88,8 +97,9 @@ print(summary(mediator_model)$coefficients["risk_groupHigh", ])
 cat("\n=== Outcome model: survival ~ risk_group + Exclusion + subtype ===\n")
 print(summary(outcome_model)$table)
 
+# Check: mediator model
 mediator_p <- summary(mediator_model)$coefficients["risk_groupHigh", "Pr(>|t|)"]
-if (mediator_p > 0.001) warning("Mediator model p-value looks weaker than script 13's original Exclusion finding -- verify data consistency")
+if (mediator_p > 0.001) warning("Mediator model p-value looks weaker than expected -- verify data consistency")
 
 med_result <- mediate(
   mediator_model, outcome_model,
@@ -103,6 +113,7 @@ cat("\n[CHECK] ACME = mediated/indirect effect; ADE = direct effect;\n")
 cat("        Prop. Mediated = fraction of total effect explained by Exclusion.\n")
 cat("        A non-significant ACME with CI spanning zero means NO mediation.\n")
 
-# SAVE
+# --- 5. Save ------------------------------------------------------------------
 saveRDS(med_result, "results1/mediation_exclusion_result.rds")
 cat("\n[SAVED] results1/mediation_exclusion_result.rds\n")
+
