@@ -6,8 +6,10 @@ Matrix products: default
   LAPACK version 3.12.1
 
 locale:
-[1] LC_COLLATE=English_United States.utf8  LC_CTYPE=English_United States.utf8   
-[3] LC_MONETARY=English_United States.utf8 LC_NUMERIC=C                          
+[1] LC_COLLATE=English_United States.utf8 
+[2] LC_CTYPE=English_United States.utf8   
+[3] LC_MONETARY=English_United States.utf8
+[4] LC_NUMERIC=C                          
 [5] LC_TIME=English_United States.utf8    
 
 time zone: Asia/Calcutta
@@ -18,129 +20,172 @@ attached base packages:
 [8] base     
 
 other attached packages:
- [1] dplyr_1.2.0                 reticulate_1.46.0          
- [3] mediation_4.5.1             sandwich_3.1-3             
- [5] mvtnorm_1.3-6               MASS_7.3-65                
- [7] oncoPredict_1.3.1           Seurat_5.5.1               
- [9] SeuratObject_5.4.0          sp_2.2-3                   
-[11] msigdbr_26.1.0              GSVA_2.4.9                 
-[13] rms_8.1-1                   Hmisc_5.2-5                
-[15] timeROC_0.4.1               glmnet_5.0                 
-[17] Matrix_1.7-4                survminer_0.5.2            
-[19] ggpubr_1.0.0                ggplot2_4.0.3              
-[21] survival_3.8-6              estimate_1.0.13            
-[23] limma_3.66.0                DESeq2_1.50.2              
-[25] SummarizedExperiment_1.40.0 Biobase_2.68.0             
-[27] GenomicRanges_1.62.1        Seqinfo_1.0.0              
-[29] IRanges_2.44.0              S4Vectors_0.48.0           
-[31] BiocGenerics_0.56.0         generics_0.1.4             
-[33] MatrixGenerics_1.22.0       matrixStats_1.5.0          
-[35] TCGAbiolinks_2.38.0        
+ [1] mediation_4.5.1             sandwich_3.1-3             
+ [3] mvtnorm_1.3-6               MASS_7.3-65                
+ [5] oncoPredict_1.3.1           decoupleR_2.16.0           
+ [7] CellChat_2.2.0.9001         igraph_2.3.3               
+ [9] scDblFinder_1.24.10         SingleCellExperiment_1.32.0
+[11] harmony_2.0.5               Rcpp_1.1.1                 
+[13] Seurat_5.5.1                GSVA_2.4.9                 
+[15] limma_3.66.0                DESeq2_1.50.2              
+[17] SummarizedExperiment_1.40.0 Biobase_2.68.0             
+[19] MatrixGenerics_1.22.0       matrixStats_1.5.0          
+[21] GenomicRanges_1.62.1        Seqinfo_1.0.0              
+[23] IRanges_2.44.0              S4Vectors_0.48.0           
+[25] BiocGenerics_0.56.0         generics_0.1.4             
+[27] officer_0.7.6               flextable_0.10.0           
+[29] gtsummary_2.5.1             readxl_1.5.0               
+[31] dcurves_0.5.1               rms_8.1-1                  
+[33] Hmisc_5.2-5                 pheatmap_1.0.13            
+[35] TCGAbiolinks_2.38.0         broom_1.0.13               
+[37] timeROC_0.4.1               glmnet_5.0                 
+[39] survminer_0.5.2             ggpubr_1.0.0               
+[41] ggplot2_4.0.4               survival_3.8-6             
+[43] dplyr_1.2.0                 Matrix_1.7-4               
+[45] SeuratObject_5.4.0          sp_2.2-3                   
+[47] nichenetr_2.2.1.1          
 
 loaded via a namespace (and not attached):
-  [1] SpatialExperiment_1.20.0    dichromat_2.0-1            
-  [3] GSEABase_1.72.0             progress_1.2.3             
-  [5] nnet_7.3-20                 goftest_1.2-3              
-  [7] Biostrings_2.78.0           HDF5Array_1.38.0           
-  [9] ridge_3.3                   TH.data_1.1-5              
- [11] vctrs_0.7.1                 spatstat.random_3.5-1      
- [13] digest_0.6.39               png_0.1-9                  
- [15] shape_1.4.6.1               ggrepel_0.9.8              
- [17] deldir_2.0-4                parallelly_1.46.1          
- [19] magick_2.9.1                reshape2_1.4.5             
- [21] foreach_1.5.2               httpuv_1.6.17              
- [23] withr_3.0.3                 xfun_0.56                  
- [25] memoise_2.0.1               MatrixModels_0.5-4         
- [27] zoo_1.8-15                  pbapply_1.7-4              
- [29] Formula_1.2-6               prettyunits_1.2.0          
- [31] KEGGREST_1.50.0             promises_1.5.0             
- [33] otel_0.2.0                  httr_1.4.9                 
- [35] downloader_0.4.1            rstatix_1.1.0              
- [37] restfulr_0.0.17             globals_0.19.1             
- [39] fitdistrplus_1.2-6          rhdf5filters_1.22.0        
- [41] rhdf5_2.54.1                rstudioapi_0.19.0          
- [43] miniUI_0.1.2                base64enc_0.1-6            
- [45] babelgene_22.9              curl_7.1.0                 
- [47] ScaledMatrix_1.18.0         h5mread_1.2.1              
- [49] polyclip_1.10-7             SparseArray_1.10.9         
- [51] xtable_1.8-8                stringr_1.6.0              
- [53] evaluate_1.0.5              S4Arrays_1.10.1            
- [55] BiocFileCache_3.0.0         hms_1.1.4                  
- [57] irlba_2.3.7                 colorspace_2.1-2           
- [59] filelock_1.0.3              ROCR_1.0-12                
- [61] spatstat.data_3.1-9         magrittr_2.0.4             
- [63] lmtest_0.9-40               readr_2.2.0                
- [65] later_1.4.8                 lattice_0.22-9             
- [67] spatstat.geom_3.8-2         future.apply_1.20.2        
- [69] genefilter_1.92.0           SparseM_1.84-2             
- [71] scattermore_1.2             XML_3.99-0.23              
- [73] cowplot_1.2.0               RcppAnnoy_0.0.23           
- [75] pillar_1.11.1               nlme_3.1-168               
- [77] iterators_1.0.14            compiler_4.5.1             
- [79] beachmat_2.26.0             RSpectra_0.16-2            
- [81] stringi_1.8.7               minqa_1.2.8                
- [83] tensor_1.5.1                GenomicAlignments_1.46.0   
- [85] plyr_1.8.9                  BiocIO_1.20.0              
- [87] crayon_1.5.3                abind_1.4-8                
- [89] locfit_1.5-9.12             bit_4.6.0                  
- [91] codetools_0.2-20            multcomp_1.4-31            
- [93] BiocSingular_1.26.1         pec_2025.06.24             
- [95] plotly_4.12.1               mime_0.13                  
- [97] splines_4.5.1               Rcpp_1.1.1                 
- [99] fastDummies_1.7.6           quantreg_6.1               
-[101] dbplyr_2.6.0                sparseMatrixStats_1.22.0   
-[103] TCGAbiolinksGUI.data_1.30.0 knitr_1.51                 
-[105] blob_1.3.0                  lme4_2.0-6                 
-[107] listenv_1.0.0               checkmate_2.3.4            
-[109] Rdpack_2.6.6                openxlsx_4.2.8.1           
-[111] ggsignif_0.6.4              tibble_3.3.1               
-[113] statmod_1.5.2               lpSolve_5.6.23             
-[115] tzdb_0.5.0                  pkgconfig_2.0.3            
-[117] tools_4.5.1                 cachem_1.1.0               
-[119] rbibutils_2.4.1             cigarillo_1.0.0            
-[121] RSQLite_3.53.2              viridisLite_0.4.3          
-[123] rvest_1.0.5                 DBI_1.3.0                  
-[125] numDeriv_2016.8-1.1         fastmap_1.2.0              
-[127] rmarkdown_2.31              scales_1.4.0               
-[129] grid_4.5.1                  ica_1.0-3                  
-[131] cards_0.8.1                 Rsamtools_2.26.0           
-[133] broom_1.0.13                patchwork_1.3.2            
-[135] BiocManager_1.30.27         dotCall64_1.2              
-[137] graph_1.88.1                carData_3.0-6              
-[139] RANN_2.6.2                  rpart_4.1.24               
-[141] reformulas_0.4.4            farver_2.1.2               
-[143] mgcv_1.9-4                  yaml_2.3.12                
-[145] foreign_0.8-91              rtracklayer_1.70.1         
-[147] cli_3.6.5                   purrr_1.2.1                
-[149] lifecycle_1.0.5             uwot_0.2.4                 
-[151] lava_1.9.2                  backports_1.5.0            
-[153] BiocParallel_1.42.1         annotate_1.88.0            
-[155] gtable_0.3.6                rjson_0.2.23               
-[157] ggridges_0.5.7              progressr_1.0.0            
-[159] parallel_4.5.1              jsonlite_2.0.0             
-[161] edgeR_4.8.2                 RcppHNSW_0.7.0             
-[163] bitops_1.1-0                bit64_4.8.2                
-[165] assertthat_0.2.1            Rtsne_0.17                 
-[167] spatstat.utils_3.2-4        zip_3.0.2                  
-[169] polspline_1.1.25            spatstat.univar_3.2-0      
-[171] shiny_1.14.0                htmltools_0.5.9            
-[173] sctransform_0.4.3           glue_1.8.0                 
-[175] timereg_2.0.7               spam_2.11-4                
-[177] httr2_1.3.0                 XVector_0.50.0             
-[179] RCurl_1.98-1.19             gtsummary_2.5.1            
-[181] gridExtra_2.3.1             boot_1.3-32                
-[183] igraph_2.3.3                R6_2.6.1                   
-[185] sva_3.58.0                  tidyr_1.3.2                
-[187] SingleCellExperiment_1.32.0 GenomicFeatures_1.62.0     
-[189] cluster_2.1.8.2             Rhdf5lib_1.32.0            
-[191] memuse_4.2-3                nloptr_2.2.1               
-[193] DelayedArray_0.36.0         tidyselect_1.2.1           
-[195] htmlTable_2.5.0             xml2_1.6.0                 
-[197] car_3.1-5                   AnnotationDbi_1.72.0       
-[199] future_1.75.0               rsvd_1.0.5                 
-[201] KernSmooth_2.23-26          S7_0.2.1                   
-[203] data.table_1.18.2.1         htmlwidgets_1.6.4          
-[205] RColorBrewer_1.1-3          pls_2.9-0                  
-[207] biomaRt_2.66.2              rlang_1.3.0                
-[209] spatstat.sparse_3.2-0       spatstat.explore_3.8-2     
-[211] prodlim_2026.03.11         
+  [1] graph_1.88.1                cardx_0.3.4                
+  [3] ica_1.0-3                   plotly_4.12.1              
+  [5] Formula_1.2-6               scater_1.38.1              
+  [7] tidyselect_1.2.1            rvest_1.0.5                
+  [9] bit_4.6.0                   doParallel_1.0.17          
+ [11] clue_0.3-68                 lattice_0.22-9             
+ [13] rjson_0.2.23                blob_1.3.0                 
+ [15] stringr_1.6.0               rngtools_1.5.2             
+ [17] S4Arrays_1.10.1             parallel_4.5.1             
+ [19] caret_7.0-1                 dichromat_2.0-1            
+ [21] png_0.1-9                   registry_0.5-1             
+ [23] cli_3.6.5                   askpass_1.2.1              
+ [25] openssl_2.4.2               goftest_1.2-3              
+ [27] BiocIO_1.20.0               textshaping_1.0.5          
+ [29] bluster_1.20.0              purrr_1.2.1                
+ [31] ggnetwork_0.5.14            BiocNeighbors_2.4.0        
+ [33] uwot_0.2.4                  shadowtext_0.1.6           
+ [35] curl_7.1.0                  mime_0.13                  
+ [37] evaluate_1.0.5              ComplexHeatmap_2.26.1      
+ [39] stringi_1.8.7               pROC_1.19.0.1              
+ [41] backports_1.5.0             XML_3.99-0.23              
+ [43] lubridate_1.9.5             httpuv_1.6.17              
+ [45] AnnotationDbi_1.72.0        magrittr_2.0.4             
+ [47] splines_4.5.1               prodlim_2026.03.11         
+ [49] lpSolve_5.6.23              ridge_3.3                  
+ [51] ggbeeswarm_0.7.3            sctransform_0.4.3          
+ [53] DBI_1.3.0                   HDF5Array_1.38.0           
+ [55] genefilter_1.92.0           jquerylib_0.1.4            
+ [57] withr_3.0.3                 reformulas_0.4.4           
+ [59] class_7.3-23                systemfonts_1.3.2          
+ [61] xgboost_3.2.1.1             lmtest_0.9-40              
+ [63] ggnewscale_0.5.2            GSEABase_1.72.0            
+ [65] sva_3.58.0                  rtracklayer_1.70.1         
+ [67] BiocManager_1.30.27         htmlwidgets_1.6.4          
+ [69] fs_2.1.0                    biomaRt_2.66.2             
+ [71] ggrepel_0.9.8               statnet.common_4.13.0      
+ [73] labeling_0.4.3              SparseArray_1.10.9         
+ [75] cellranger_1.1.0            h5mread_1.2.1              
+ [77] annotate_1.88.0             reticulate_1.46.0          
+ [79] zoo_1.8-15                  XVector_0.50.0             
+ [81] knitr_1.51                  network_1.20.0             
+ [83] UCSC.utils_1.6.1            gt_1.3.0                   
+ [85] timechange_0.4.0            foreach_1.5.2              
+ [87] patchwork_1.3.2             caTools_1.18.4             
+ [89] visNetwork_2.1.4            grid_4.5.1                 
+ [91] data.table_1.18.6.1         timeDate_4052.112          
+ [93] rhdf5_2.54.1                quantreg_6.1               
+ [95] ggiraph_0.9.6               RSpectra_0.16-2            
+ [97] irlba_2.3.7                 DiagrammeR_1.0.12          
+ [99] fastDummies_1.7.6           commonmark_2.0.0           
+[101] yaml_2.3.12                 SpatialExperiment_1.20.0   
+[103] scattermore_1.2             crayon_1.5.3               
+[105] TCGAbiolinksGUI.data_1.30.0 RcppAnnoy_0.0.23           
+[107] RColorBrewer_1.1-3          tidyr_1.3.2                
+[109] progressr_1.0.0             tweenr_2.0.3               
+[111] later_1.4.8                 ggridges_0.5.7             
+[113] codetools_0.2-20            base64enc_0.1-6            
+[115] GlobalOptions_0.1.4         KEGGREST_1.50.0            
+[117] Rtsne_0.17                  shape_1.4.6.1              
+[119] Rsamtools_2.26.0            gdtools_0.5.1              
+[121] filelock_1.0.3              foreign_0.8-91             
+[123] pkgconfig_2.0.3             xml2_1.6.0                 
+[125] spatstat.univar_3.2-0       GenomicAlignments_1.46.0   
+[127] gridBase_0.4-7              spatstat.sparse_3.2-0      
+[129] viridisLite_0.4.3           xtable_1.8-8               
+[131] litedown_0.10               car_3.1-5                  
+[133] plyr_1.8.9                  httr_1.4.9                 
+[135] rbibutils_2.4.1             tools_4.5.1                
+[137] globals_0.19.1              hardhat_1.4.3              
+[139] beeswarm_0.4.0              htmlTable_2.5.0            
+[141] checkmate_2.3.4             nlme_3.1-168               
+[143] dbplyr_2.6.0                MatrixModels_0.5-4         
+[145] lme4_2.0-6                  digest_0.6.39              
+[147] numDeriv_2016.8-1.1         farver_2.1.2               
+[149] tzdb_0.5.0                  reshape2_1.4.5             
+[151] viridis_0.6.5               ModelMetrics_1.2.2.2       
+[153] pec_2025.06.24              rpart_4.1.24               
+[155] glue_1.8.0                  cachem_1.1.0               
+[157] BiocFileCache_3.0.0         polyclip_1.10-7            
+[159] Biostrings_2.78.0           ggalluvial_0.12.6          
+[161] parallelly_1.46.1           statmod_1.5.2              
+[163] ggtext_0.1.2                RcppHNSW_0.7.0             
+[165] ragg_1.5.2                  ScaledMatrix_1.18.0        
+[167] minqa_1.2.8                 fontBitstreamVera_0.1.1    
+[169] carData_3.0-6               pbapply_1.7-4              
+[171] httr2_1.3.0                 spam_2.11-4                
+[173] dqrng_0.4.1                 utf8_1.2.6                 
+[175] gower_1.0.2                 ggsignif_0.6.4             
+[177] timereg_2.0.7               gridExtra_2.3.1            
+[179] shiny_1.14.0                lava_1.9.2                 
+[181] rhdf5filters_1.22.0         RCurl_1.98-1.19            
+[183] memoise_2.0.1               rmarkdown_2.31             
+[185] downloader_0.4.1            scales_1.4.0               
+[187] svglite_2.2.2               future_1.75.0              
+[189] RANN_2.6.2                  fontLiberation_0.1.0       
+[191] spatstat.data_3.1-9         rstudioapi_0.19.0          
+[193] cluster_2.1.8.2             spatstat.utils_3.2-4       
+[195] hms_1.1.4                   fitdistrplus_1.2-6         
+[197] fdrtool_1.2.18              cowplot_1.2.0              
+[199] colorspace_2.1-2            FNN_1.1.4.1                
+[201] rlang_1.3.0                 GenomeInfoDb_1.46.2        
+[203] sparseMatrixStats_1.22.0    ipred_0.9-15               
+[205] dotCall64_1.2               collapse_2.1.9             
+[207] scuttle_1.20.0              ggforce_0.5.0              
+[209] circlize_0.4.18             mgcv_1.9-4                 
+[211] xfun_0.56                   sna_2.8                    
+[213] coda_0.19-4.1               e1071_1.7-17               
+[215] TH.data_1.1-5               remotes_2.5.0              
+[217] recipes_1.3.3               iterators_1.0.14           
+[219] abind_1.4-8                 randomForest_4.7-1.2       
+[221] tibble_3.3.1                Rhdf5lib_1.32.0            
+[223] readr_2.2.0                 Rdpack_2.6.6               
+[225] bitops_1.1-0                promises_1.5.0             
+[227] RSQLite_3.53.2              openxlsx_4.2.8.1           
+[229] DelayedArray_0.36.0         proxy_0.4-29               
+[231] compiler_4.5.1              prettyunits_1.2.0          
+[233] boot_1.3-32                 beachmat_2.26.0            
+[235] memuse_4.2-3                SparseM_1.84-2             
+[237] listenv_1.0.0               edgeR_4.8.2                
+[239] fontquiver_0.2.1            BiocSingular_1.26.1        
+[241] tensor_1.5.1                progress_1.2.3             
+[243] uuid_1.2-2                  BiocParallel_1.42.1        
+[245] gridtext_0.1.6              spatstat.random_3.5-1      
+[247] R6_2.6.1                    fastmap_1.2.0              
+[249] multcomp_1.4-31             rstatix_1.1.0              
+[251] vipor_0.4.7                 ROCR_1.0-12                
+[253] rsvd_1.0.5                  nnet_7.3-20                
+[255] gtable_0.3.6                KernSmooth_2.23-26         
+[257] miniUI_0.1.2                deldir_2.0-4               
+[259] htmltools_0.5.9             bit64_4.8.2                
+[261] spatstat.explore_3.8-2      polspline_1.1.25           
+[263] lifecycle_1.0.5             S7_0.2.1                   
+[265] zip_3.0.2                   nloptr_2.2.1               
+[267] restfulr_0.0.17             sass_0.4.10                
+[269] vctrs_0.7.1                 spatstat.geom_3.8-2        
+[271] NMF_0.28                    scran_1.38.1               
+[273] future.apply_1.20.2         bslib_0.12.0               
+[275] pillar_1.11.1               pls_2.9-0                  
+[277] GenomicFeatures_1.62.0      cards_0.8.1                
+[279] magick_2.9.1                metapod_1.18.0             
+[281] locfit_1.5-9.12             otel_0.2.0                 
+[283] jsonlite_2.0.0              markdown_2.0               
+[285] cigarillo_1.0.0             GetoptLong_1.1.1           
