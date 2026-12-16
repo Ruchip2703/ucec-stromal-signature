@@ -1,40 +1,22 @@
+# ==============================================================================
 # clinical-tcga.R
-#
-# TCGA-UCEC clinical data: keep primary tumour samples, one aliquot per patient (01A > 01B > 01C).
-# Input: data/TCGA-UCEC clinical.xlsx (UCSC Xena)  |  Output: results/clinical_patient.rds
-
-options(stringsAsFactors = FALSE)
+# Purpose: Build one clinical row per patient (primary tumour) for TCGA-UCEC.
+# Input:   data/TCGA-UCEC clinical.xlsx (UCSC Xena)
+# Output:  results/clinical_patient.rds
+# ==============================================================================
 
 library(readxl)
 library(dplyr)
 
-clinical_tcga <- read_excel(
-  "data/TCGA-UCEC clinical.xlsx"
-)
+dir.create("results", showWarnings = FALSE)
 
-# Basic inspection
-dim(clinical_tcga)
-colnames(clinical_tcga)
-head(clinical_tcga)
+clinical_tcga <- read_excel("data/TCGA-UCEC clinical.xlsx")
 
-# Keep only primary tumor samples
-library(dplyr)
-
+# Primary tumour samples only
 clinical_tcga_tumor <- clinical_tcga %>%
   filter(grepl("-01", sample))
 
-# Check dimensions
-dim(clinical_tcga_tumor)
-colnames(clinical_tcga_tumor)
-head(clinical_tcga_tumor)
-
-# Confirm only primary tumors
-table(substr(clinical_tcga_tumor$sample, 14, 15))
-
-# Ensure no normals or recurrent tumors
-any(grepl("-11", clinical_tcga_tumor$sample))
-any(grepl("-02", clinical_tcga_tumor$sample))
-
+# Patient ID and aliquot; prefer 01A, then 01B, then 01C
 clinical_tcga_tumor <- clinical_tcga_tumor %>%
   mutate(
     patient_id = substr(sample, 1, 12),
@@ -47,18 +29,19 @@ clinical_tcga_tumor <- clinical_tcga_tumor %>%
     )
   )
 
+# Patients with more than one primary-tumour aliquot
 clinical_tcga_tumor %>%
   dplyr::count(patient_id) %>%
   dplyr::filter(n > 1)
 
+# One row per patient
 clinical_patient <- clinical_tcga_tumor %>%
   dplyr::arrange(patient_id, aliquot_priority) %>%
   dplyr::group_by(patient_id) %>%
   dplyr::slice(1) %>%
   ungroup()
 
-any(duplicated(clinical_patient$patient_id))  
+any(duplicated(clinical_patient$patient_id))
 
 saveRDS(clinical_patient, "results/clinical_patient.rds")
-
 dim(clinical_patient)
